@@ -150,7 +150,7 @@ deploy/*.env
 deploy/*.env.*
 
 # Documentation build
-docs/_build/
+docs
 site/
 
 # Test DB
