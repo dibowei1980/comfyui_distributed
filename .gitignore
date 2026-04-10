@@ -142,14 +142,8 @@ test_results/
 *.pyc
 *.pyo
 
-# ComfyUI specific
-ComfyUI/output/
-ComfyUI/input/
-ComfyUI/temp/
-ComfyUI/models/
-ComfyUI/custom_nodes/
-ComfyUI/web/extensions/
-ComfyUI/*.db
+# ComfyUI source (separate deployment)
+ComfyUI/
 
 # Deployment
 deploy/*.env
