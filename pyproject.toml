@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "comfyui-distributed-stage-a"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "alembic>=1.13.0",
+    "fastapi>=0.116.0",
+    "pydantic-settings>=2.6.0",
+    "python-multipart>=0.0.20",
+    "psycopg2-binary>=2.9.0",
+    "sqlalchemy>=2.0.0",
+    "uvicorn>=0.31.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.11.2",
+    "ruff>=0.6.9",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["master*", "shared*", "worker*"]
+exclude = ["ComfyUI*", "migrations*", "deploy*"]
+
+[tool.ruff]
+line-length = 120
+exclude = ["comfyui_env"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.mypy]
+python_version = "3.11"
+exclude = ["comfyui_env"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+follow_imports = "skip"
+files = [
+    "master/app/models",
+    "master/app/schemas",
+    "master/app/repositories/worker_repo.py",
+    "master/app/api/v1/scheduler_routes.py",
+    "shared",
+]
+pretty = true

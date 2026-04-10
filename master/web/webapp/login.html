@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WebApp 登录</title>
+    <style>
+      body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+             margin: 0; background: #f7f8fb; color: #1f2937; }
+      .wrap { max-width: 640px; margin: 48px auto; background: #fff; border: 1px solid #e5e7eb;
+              border-radius: 12px; padding: 20px; }
+      h1 { font-size: 20px; margin: 0 0 14px; }
+      label { display: block; margin-top: 10px; font-size: 13px; color: #374151; }
+      input, select { width: 100%; box-sizing: border-box; border: 1px solid #d1d5db;
+                      border-radius: 8px; padding: 8px 10px; margin-top: 6px; }
+      button { margin-top: 16px; width: 100%; border: 1px solid #111827; border-radius: 8px;
+               padding: 9px 12px; background: #111827; color: #fff; cursor: pointer; }
+      pre { margin-top: 12px; background: #0f172a; color: #dbeafe; border-radius: 8px; padding: 10px;
+            font-size: 12px; max-height: 160px; overflow: auto; }
+      .muted { color: #6b7280; font-size: 12px; }
+      .hidden { display: none; }
+      .row { display: flex; gap: 12px; }
+      .row > div { flex: 1; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>WebApp 管理登录</h1>
+      <div class="muted">当前认证模式：__AUTH_MODE__</div>
+      <div id="ssoPanel" class="hidden">
+        <button onclick="redirectToSso()">统一登录并进入管理页</button>
+      </div>
+      <div id="stubPanel" class="hidden" autocomplete="off">
+        <label>用户ID</label>
+        <input id="userId" value="" autocomplete="off" />
+        <div class="row">
+          <div>
+            <label>用户名</label>
+            <input id="username" value="" autocomplete="off" />
+          </div>
+          <div>
+            <label>角色</label>
+            <select id="userRole">
+              <option value="user">user</option>
+              <option value="admin">admin</option>
+            </select>
+          </div>
+        </div>
+        <label>角色列表（逗号分隔）</label>
+        <input id="roles" placeholder="例如 admin,reviewer" autocomplete="off" />
+        <label>权限列表（逗号分隔）</label>
+        <input
+          id="permissions"
+          value="comfy_master:create,comfy_master:modify,comfy_master:delete,comfy_master:execute"
+          autocomplete="off"
+        />
+        <label>密码</label>
+        <input id="password" type="password" value="" autocomplete="new-password" />
+        <label>用户令牌</label>
+        <input id="userToken" placeholder="可空；外部用户系统接入后可填真实token" autocomplete="off" />
+        <button onclick="login()">登录并进入管理页</button>
+      </div>
+      <pre id="out">准备就绪</pre>
+    </div>
+    <script>
+      const out = document.getElementById("out");
+      const authMode = "__AUTH_MODE__";
+      function pretty(v) { return JSON.stringify(v, null, 2); }
+      function parseCsv(value) {
+        return (value || "").split(",").map((item) => item.trim()).filter(Boolean);
+      }
+      if (authMode === "sso") {
+        document.getElementById("ssoPanel").classList.remove("hidden");
+      } else {
+        document.getElementById("stubPanel").classList.remove("hidden");
+      }
+      function redirectToSso() {
+        const currentParams = new URLSearchParams(window.location.search);
+        const forceLogin = currentParams.get("logged_out") === "1" ? "&force_login=1" : "";
+        location.href = "/api/v1/auth/sso/login?redirect_path=__DEFAULT_REDIRECT_PATH__" + forceLogin;
+      }
+      async function login() {
+        const username = document.getElementById("username").value.trim();
+        const password = document.getElementById("password").value.trim();
+        if (!username || !password) {
+          out.textContent = pretty({ code: "AUTH_FAILED", message: "用户名和密码不能为空" });
+          return;
+        }
+        const payload = {
+          user_id: document.getElementById("userId").value.trim() || username,
+          username,
+          password,
+          user_role: document.getElementById("userRole").value.trim(),
+          user_token: document.getElementById("userToken").value.trim() || null,
+          roles: parseCsv(document.getElementById("roles").value),
+          permissions: parseCsv(document.getElementById("permissions").value)
+        };
+        const res = await fetch("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const text = await res.text();
+        let data = null;
+        try { data = JSON.parse(text); } catch { data = { raw: text }; }
+        out.textContent = pretty(data);
+        if (!res.ok) {
+          const message = data?.message || data?.detail || "登录失败";
+          out.textContent = pretty({ code: "AUTH_FAILED", message });
+          return;
+        }
+        location.href = "/api/v1/webapp/manage-page";
+      }
+    </script>
+  </body>
+</html>

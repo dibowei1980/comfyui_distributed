@@ -1,0 +1,163 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+
+# Translations
+*.mo
+*.pot
+
+# Environments
+.env
+.env_worker
+.env.local
+.env.*.local
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+comfyui_env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.pydevproject
+.settings/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# pyenv
+.python-version
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Logs
+*.log
+logs/
+*.log.*
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Local configuration
+.env
+.env_worker
+.env_pro
+.env_worker_pro
+
+# Storage directories
+storage/
+output/
+input/
+temp/
+tmp/
+
+# Model cache
+model_cache/
+models/
+checkpoints/
+loras/
+vae/
+clip/
+unet/
+controlnet/
+embeddings/
+upscale_models/
+
+# Worker specific
+worker-cache/
+.worker_storage/
+worker_state.db
+
+# Master specific
+*.pid
+
+# Migration versions (keep the directory but ignore generated files)
+# migrations/versions/*.pyc
+
+# Test outputs
+test_output/
+test_results/
+
+# Build artifacts
+*.pyc
+*.pyo
+
+# ComfyUI specific
+ComfyUI/output/
+ComfyUI/input/
+ComfyUI/temp/
+ComfyUI/models/
+ComfyUI/custom_nodes/
+ComfyUI/web/extensions/
+ComfyUI/*.db
+
+# Deployment
+deploy/*.env
+deploy/*.env.*
+
+# Documentation build
+docs/_build/
+site/
+
+# Test DB
+test_tim*.db

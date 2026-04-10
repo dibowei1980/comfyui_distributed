@@ -1,0 +1,2263 @@
+import base64
+import csv
+import hashlib
+import importlib
+import io
+import json
+import logging
+import shutil
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import warnings
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path, PurePath
+
+from shared.config import get_settings
+from shared.logging import init_logging
+from shared.storage.factory import build_storage_gateway
+from shared.timezone import UTC8, isoformat_utc8, now_utc8
+from worker.app.runtime.cache_evictor import CacheEvictor
+from worker.app.runtime.model_usage_guard import ModelUsageGuard
+from worker.app.runtime.preheat_executor import pull_preheat_plans, report_preheat_result
+
+logger = logging.getLogger("worker.runtime")
+_gpu_collection_logged_events: set[str] = set()
+
+
+@dataclass(frozen=True)
+class _HttpResponse:
+    status: int
+    data: dict | None
+    raw: bytes
+
+
+@dataclass(frozen=True)
+class _ExecutionFailure(Exception):
+    error_code: str
+    error_message: str
+
+    def __str__(self) -> str:
+        return f"{self.error_code}:{self.error_message}"
+
+
+@dataclass(frozen=True)
+class _MasterClientError(Exception):
+    action: str
+    status: int
+    error_code: str
+    error_message: str
+    raw: bytes
+
+    def __str__(self) -> str:
+        raw_preview = self.raw[:200] if self.raw else b""
+        return (
+            f"{self.action}_failed:{self.status}:{self.error_code}:{self.error_message}:{raw_preview!r}"
+        )
+
+
+@dataclass
+class _ModelCacheEntry:
+    model_key: str
+    path: Path
+    size_bytes: int
+    last_access_ts: float
+    expire_at_ts: float
+    status: str
+
+
+class _WorkerRuntimeStateStore:
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._lock = threading.Lock()
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path.as_posix())
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS worker_webapp_binding (
+                        webapp_id TEXT PRIMARY KEY,
+                        runtime_webapp_id TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS worker_model_cache_index (
+                        model_key TEXT PRIMARY KEY,
+                        relative_path TEXT NOT NULL,
+                        size_bytes INTEGER NOT NULL,
+                        last_access_ts REAL NOT NULL,
+                        expire_at_ts REAL NOT NULL,
+                        status TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.commit()
+
+    def load_webapp_bindings(self) -> dict[str, str]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT webapp_id, runtime_webapp_id
+                    FROM worker_webapp_binding
+                    """
+                ).fetchall()
+        result: dict[str, str] = {}
+        for row in rows:
+            webapp_id = str(row["webapp_id"] or "").strip()
+            runtime_webapp_id = str(row["runtime_webapp_id"] or "").strip()
+            if webapp_id and runtime_webapp_id:
+                result[webapp_id] = runtime_webapp_id
+        return result
+
+    def upsert_webapp_binding(self, webapp_id: str, runtime_webapp_id: str) -> None:
+        now_iso = isoformat_utc8(now_utc8())
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO worker_webapp_binding(webapp_id, runtime_webapp_id, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(webapp_id)
+                    DO UPDATE SET runtime_webapp_id=excluded.runtime_webapp_id, updated_at=excluded.updated_at
+                    """,
+                    (webapp_id, runtime_webapp_id, now_iso),
+                )
+                conn.commit()
+
+    def load_cache_entries(self) -> list[dict]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT model_key, relative_path, size_bytes, last_access_ts, expire_at_ts, status
+                    FROM worker_model_cache_index
+                    """
+                ).fetchall()
+        result: list[dict] = []
+        for row in rows:
+            result.append(
+                {
+                    "model_key": str(row["model_key"] or "").strip(),
+                    "relative_path": str(row["relative_path"] or "").strip(),
+                    "size_bytes": int(row["size_bytes"] or 0),
+                    "last_access_ts": float(row["last_access_ts"] or 0.0),
+                    "expire_at_ts": float(row["expire_at_ts"] or 0.0),
+                    "status": str(row["status"] or "ready"),
+                }
+            )
+        return result
+
+    def upsert_cache_entry(self, entry: _ModelCacheEntry, relative_path: str) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO worker_model_cache_index(
+                        model_key, relative_path, size_bytes, last_access_ts, expire_at_ts, status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(model_key)
+                    DO UPDATE SET
+                        relative_path=excluded.relative_path,
+                        size_bytes=excluded.size_bytes,
+                        last_access_ts=excluded.last_access_ts,
+                        expire_at_ts=excluded.expire_at_ts,
+                        status=excluded.status
+                    """,
+                    (
+                        entry.model_key,
+                        relative_path,
+                        int(entry.size_bytes),
+                        float(entry.last_access_ts),
+                        float(entry.expire_at_ts),
+                        entry.status,
+                    ),
+                )
+                conn.commit()
+
+    def delete_cache_entry(self, model_key: str) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM worker_model_cache_index WHERE model_key = ?", (model_key,))
+                conn.commit()
+
+
+class _WebappBindingStore:
+    def __init__(self, state_store: _WorkerRuntimeStateStore) -> None:
+        self._lock = threading.Lock()
+        self._state_store = state_store
+        self._items: dict[str, str] = self._state_store.load_webapp_bindings()
+
+    def get(self, webapp_id: str) -> str | None:
+        key = str(webapp_id).strip()
+        if not key:
+            return None
+        with self._lock:
+            value = self._items.get(key)
+            return value if value else None
+
+    def bind(self, webapp_id: str, runtime_webapp_id: str) -> None:
+        key = str(webapp_id).strip()
+        value = str(runtime_webapp_id).strip()
+        if not key or not value:
+            return
+        with self._lock:
+            self._items[key] = value
+        self._state_store.upsert_webapp_binding(key, value)
+
+
+def _join_url(base: str, path: str) -> str:
+    return base.rstrip("/") + "/" + path.lstrip("/")
+
+
+def _http_request_json(
+    *,
+    method: str,
+    url: str,
+    payload: dict | None,
+    headers: dict[str, str] | None,
+    timeout_sec: int,
+) -> _HttpResponse:
+    body: bytes | None
+    if payload is None:
+        body = None
+    else:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url=url, method=method, data=body)
+    req.add_header("Content-Type", "application/json")
+    if headers:
+        for k, v in headers.items():
+            if v:
+                req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            raw = resp.read()
+            try:
+                data = json.loads(raw.decode("utf-8")) if raw else None
+            except Exception:
+                data = None
+            return _HttpResponse(status=int(getattr(resp, "status", 200)), data=data, raw=raw)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read() if hasattr(exc, "read") else b""
+        try:
+            data = json.loads(raw.decode("utf-8")) if raw else None
+        except Exception:
+            data = None
+        return _HttpResponse(status=int(getattr(exc, "code", 500)), data=data, raw=raw)
+
+
+def _http_request_bytes(*, url: str, timeout_sec: int) -> bytes:
+    with urllib.request.urlopen(url, timeout=timeout_sec) as resp:
+        return resp.read()
+
+
+def _response_error_code(resp: _HttpResponse) -> str:
+    if not isinstance(resp.data, dict):
+        return ""
+    return str(resp.data.get("code") or "").strip()
+
+
+def _response_error_message(resp: _HttpResponse) -> str:
+    if not isinstance(resp.data, dict):
+        return ""
+    return str(resp.data.get("message") or "").strip()
+
+
+def _raise_master_client_error(action: str, resp: _HttpResponse) -> None:
+    raise _MasterClientError(
+        action=action,
+        status=int(resp.status),
+        error_code=_response_error_code(resp),
+        error_message=_response_error_message(resp),
+        raw=resp.raw[:200],
+    )
+
+
+def _should_reregister_worker(exc: Exception) -> bool:
+    return isinstance(exc, _MasterClientError) and int(exc.status) == 404 and exc.error_code == "WORKER_NOT_FOUND"
+
+
+def _call_with_worker_reregister(action, register_worker):
+    try:
+        return action()
+    except Exception as exc:
+        if not _should_reregister_worker(exc):
+            raise
+        register_worker()
+        return action()
+
+
+def _guess_ip() -> str:
+    try:
+        hostname = socket.gethostname()
+        ip = socket.gethostbyname(hostname)
+        if ip and ip != "127.0.0.1":
+            return ip
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+
+def _is_retryable_io_error(exc: Exception) -> bool:
+    return isinstance(exc, (TimeoutError, urllib.error.URLError, OSError))
+
+
+def _log_gpu_collection_once(level: str, event: str, **extra) -> None:
+    if event in _gpu_collection_logged_events:
+        return
+    _gpu_collection_logged_events.add(event)
+    payload = {"event": event}
+    payload.update(extra)
+    getattr(logger, level)(event, extra=payload)
+
+
+def _parse_gpu_metric_int(value, default: int = 0) -> int:
+    text = str(value or "").strip()
+    if not text or text.upper() == "N/A":
+        return default
+    try:
+        return int(float(text))
+    except Exception:
+        return default
+
+
+def _parse_gpu_temperature(value) -> int | None:
+    text = str(value or "").strip()
+    if not text or text.upper() == "N/A":
+        return None
+    try:
+        return int(float(text))
+    except Exception:
+        return None
+
+
+def _run_nvidia_smi_query(executable: str, args: list[str], timeout: int = 10) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(
+            [executable, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=timeout,
+            check=False,
+        )
+    except Exception as exc:
+        _log_gpu_collection_once(
+            "warning",
+            "gpu_collection_nvidia_smi_exec_failed",
+            error=str(exc)[:200],
+        )
+        return None
+
+
+def _lookup_process_name(pid: int) -> str | None:
+    if pid <= 0:
+        return None
+    try:
+        if shutil.which("tasklist"):
+            completed = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=5,
+                check=False,
+            )
+            if int(completed.returncode or 0) == 0:
+                rows = list(csv.reader(line for line in (completed.stdout or "").splitlines() if line.strip()))
+                if rows and rows[0]:
+                    return str(rows[0][0] or "").strip() or None
+        completed = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "comm="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=5,
+            check=False,
+        )
+        if int(completed.returncode or 0) == 0:
+            return (completed.stdout or "").strip() or None
+    except Exception:
+        return None
+    return None
+
+
+def _normalize_gpu_processes(processes: list[dict]) -> list[dict]:
+    merged: dict[tuple[int, str], dict] = {}
+    for item in processes:
+        pid = _parse_gpu_metric_int(item.get("pid"), default=0)
+        kind = str(item.get("type") or "unknown").strip() or "unknown"
+        if pid <= 0:
+            continue
+        key = (pid, kind)
+        merged[key] = {
+            "pid": pid,
+            "process_name": str(item.get("process_name") or "").strip() or None,
+            "used_memory_mb": _parse_gpu_metric_int(item.get("used_memory_mb"), default=0),
+            "type": kind,
+        }
+    return sorted(merged.values(), key=lambda entry: (entry["pid"], entry["type"]))
+
+
+def _collect_gpu_processes_from_nvidia_smi(executable: str) -> dict[str, list[dict]]:
+    completed = _run_nvidia_smi_query(
+        executable,
+        [
+            "--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
+            "--format=csv,noheader,nounits",
+        ],
+    )
+    if completed is None or int(completed.returncode or 0) != 0:
+        return {}
+    process_map: dict[str, list[dict]] = {}
+    reader = csv.reader(line for line in (completed.stdout or "").splitlines() if line.strip())
+    for raw_row in reader:
+        if len(raw_row) < 4:
+            continue
+        gpu_uuid = str(raw_row[0] or "").strip()
+        if not gpu_uuid:
+            continue
+        process_map.setdefault(gpu_uuid, []).append(
+            {
+                "pid": _parse_gpu_metric_int(raw_row[1]),
+                "process_name": str(raw_row[2] or "").strip() or None,
+                "used_memory_mb": _parse_gpu_metric_int(raw_row[3]),
+                "type": "compute",
+            }
+        )
+    return process_map
+
+
+def _collect_gpus_from_nvidia_smi() -> list[dict]:
+    executable = shutil.which("nvidia-smi")
+    if not executable:
+        _log_gpu_collection_once("warning", "gpu_collection_nvidia_smi_missing")
+        return []
+    completed = _run_nvidia_smi_query(
+        executable,
+        [
+            "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu,multiprocessor_count",
+            "--format=csv,noheader,nounits",
+        ],
+    )
+    if completed is None:
+        return []
+    if int(completed.returncode or 0) != 0:
+        completed = _run_nvidia_smi_query(
+            executable,
+            [
+                "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+        )
+    if completed is None:
+        return []
+    if int(completed.returncode or 0) != 0:
+        _log_gpu_collection_once(
+            "warning",
+            "gpu_collection_nvidia_smi_failed",
+            returncode=int(completed.returncode or 0),
+            stderr=(completed.stderr or "")[:200],
+        )
+        return []
+    process_map = _collect_gpu_processes_from_nvidia_smi(executable)
+    rows: list[dict] = []
+    reader = csv.reader(line for line in (completed.stdout or "").splitlines() if line.strip())
+    for raw_row in reader:
+        if len(raw_row) < 7:
+            continue
+        gpu_uuid = str(raw_row[1] or "").strip()
+        processes = _normalize_gpu_processes(process_map.get(gpu_uuid, []))
+        rows.append(
+            {
+                "gpu_index": _parse_gpu_metric_int(raw_row[0]),
+                "gpu_name": str(raw_row[2] or "").strip(),
+                "gpu_core_count": _parse_gpu_metric_int(raw_row[7]) if len(raw_row) >= 8 else None,
+                "total_memory_mb": _parse_gpu_metric_int(raw_row[3]),
+                "used_memory_mb": _parse_gpu_metric_int(raw_row[4]),
+                "utilization_percent": _parse_gpu_metric_int(raw_row[5]),
+                "temperature_c": _parse_gpu_temperature(raw_row[6]),
+                "process_count": len(processes),
+                "processes": processes,
+            }
+        )
+    if rows:
+        _log_gpu_collection_once("info", "gpu_collection_fallback_nvidia_smi", gpu_count=len(rows))
+    return rows
+
+
+def _load_pynvml():
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="The pynvml package is deprecated\\. Please install nvidia-ml-py instead\\..*",
+            category=FutureWarning,
+        )
+        return importlib.import_module("pynvml")
+
+
+def _collect_gpus() -> list[dict]:
+    try:
+        pynvml = _load_pynvml()
+    except Exception as exc:
+        _log_gpu_collection_once("warning", "gpu_collection_pynvml_unavailable", error=str(exc)[:200])
+        return _collect_gpus_from_nvidia_smi()
+    rows: list[dict] = []
+    try:
+        pynvml.nvmlInit()
+        count = int(pynvml.nvmlDeviceGetCount())
+        for idx in range(count):
+            handle = pynvml.nvmlDeviceGetHandleByIndex(idx)
+            name_raw = pynvml.nvmlDeviceGetName(handle)
+            if isinstance(name_raw, bytes):
+                gpu_name = name_raw.decode("utf-8", errors="ignore")
+            else:
+                gpu_name = str(name_raw)
+            memory_info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            util_info = pynvml.nvmlDeviceGetUtilizationRates(handle)
+            temperature_c: int | None
+            try:
+                temperature_c = int(pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU))
+            except Exception:
+                temperature_c = None
+            gpu_core_count: int | None
+            try:
+                attributes = pynvml.nvmlDeviceGetAttributes_v2(handle)
+                gpu_core_count = int(getattr(attributes, "multiprocessorCount", 0) or 0)
+            except Exception:
+                gpu_core_count = None
+            processes: list[dict] = []
+            try:
+                compute_processes = list(pynvml.nvmlDeviceGetComputeRunningProcesses(handle) or [])
+            except Exception:
+                compute_processes = []
+            try:
+                graphics_processes = list(pynvml.nvmlDeviceGetGraphicsRunningProcesses(handle) or [])
+            except Exception:
+                graphics_processes = []
+            for process in compute_processes:
+                pid = int(getattr(process, "pid", 0) or 0)
+                processes.append(
+                    {
+                        "pid": pid,
+                        "process_name": _lookup_process_name(pid),
+                        "used_memory_mb": int(int(getattr(process, "usedGpuMemory", 0) or 0) / (1024 * 1024)),
+                        "type": "compute",
+                    }
+                )
+            for process in graphics_processes:
+                pid = int(getattr(process, "pid", 0) or 0)
+                processes.append(
+                    {
+                        "pid": pid,
+                        "process_name": _lookup_process_name(pid),
+                        "used_memory_mb": int(int(getattr(process, "usedGpuMemory", 0) or 0) / (1024 * 1024)),
+                        "type": "graphics",
+                    }
+                )
+            processes = _normalize_gpu_processes(processes)
+            rows.append(
+                {
+                    "gpu_index": int(idx),
+                    "gpu_name": gpu_name,
+                    "gpu_core_count": gpu_core_count,
+                    "total_memory_mb": int(int(memory_info.total) / (1024 * 1024)),
+                    "used_memory_mb": int(int(memory_info.used) / (1024 * 1024)),
+                    "utilization_percent": int(getattr(util_info, "gpu", 0) or 0),
+                    "temperature_c": temperature_c,
+                    "process_count": len(processes),
+                    "processes": processes,
+                }
+            )
+    except Exception as exc:
+        _log_gpu_collection_once("warning", "gpu_collection_pynvml_failed", error=str(exc)[:200])
+        return _collect_gpus_from_nvidia_smi()
+    finally:
+        try:
+            pynvml.nvmlShutdown()
+        except Exception:
+            pass
+    return rows
+
+
+class _ModelCacheRuntime:
+    def __init__(self, state_store: _WorkerRuntimeStateStore) -> None:
+        self.settings = get_settings()
+        default_storage_root = (
+            self.settings.storage.STORAGE_SHARED_ROOT.strip()
+            or self.settings.storage.STORAGE_FILE_SERVER_ROOT.strip()
+            or str(Path.cwd().joinpath(".worker_storage"))
+        )
+        root_value = self.settings.worker.MODEL_CACHE_ROOT.strip()
+        if root_value:
+            self.root = Path(root_value)
+        else:
+            self.root = Path(default_storage_root).joinpath("model_cache")
+        source_value = self.settings.worker.MODEL_CACHE_SOURCE_ROOT.strip()
+        if source_value:
+            self.source_root = Path(source_value)
+        else:
+            self.source_root = Path(default_storage_root).joinpath("model_store")
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._entries: dict[str, _ModelCacheEntry] = {}
+        self._lock = threading.Lock()
+        self._model_locks: dict[str, threading.Lock] = {}
+        self._usage_guard = ModelUsageGuard()
+        self._evictor = CacheEvictor(self._usage_guard, candidate_provider=self._candidate_keys)
+        self._state_store = state_store
+        self._last_cold_cleanup_ts = 0.0
+        self._load_persisted_index()
+
+    def _candidate_keys(self) -> list[str]:
+        now = time.time()
+        rows = sorted(
+            self._entries.values(),
+            key=lambda item: (
+                item.expire_at_ts > now,
+                item.last_access_ts,
+                item.size_bytes,
+            ),
+        )
+        return [item.model_key for item in rows]
+
+    def _sanitize_model_key(self, model_key: str) -> str:
+        sanitized = model_key.replace("\\", "/").strip().lstrip("/")
+        sanitized = sanitized.replace("../", "").replace("..\\", "")
+        return sanitized.replace(":", "__")
+
+    def _cache_path(self, model_key: str) -> Path:
+        return self.root.joinpath(self._sanitize_model_key(model_key))
+
+    def _relative_cache_path(self, path: Path) -> str:
+        try:
+            return path.relative_to(self.root).as_posix()
+        except Exception:
+            return self._sanitize_model_key(path.name)
+
+    def _abs_cache_path_from_relative(self, relative_path: str) -> Path:
+        safe_relative = PurePath(str(relative_path).replace("\\", "/"))
+        parts = [part for part in safe_relative.parts if part not in {"", ".", ".."}]
+        return self.root.joinpath(*parts)
+
+    def _source_path(self, model_key: str) -> Path:
+        return self.source_root.joinpath(self._sanitize_model_key(model_key))
+
+    def _expected_sha256(self, model_key: str) -> str | None:
+        if ":" not in model_key:
+            return None
+        value = model_key.rsplit(":", 1)[1].strip().lower()
+        return value or None
+
+    def _sha256_file(self, path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as rf:
+            while True:
+                chunk = rf.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _is_valid(self, path: Path, expected_sha256: str | None) -> bool:
+        if not path.exists() or not path.is_file():
+            return False
+        if expected_sha256 is None:
+            return True
+        return self._sha256_file(path) == expected_sha256
+
+    def _download_to_cache(self, model_key: str) -> Path:
+        src = self._source_path(model_key)
+        if not src.exists() or not src.is_file():
+            raise _ExecutionFailure("MODEL_CACHE_MISS_DOWNLOAD_FAILED", model_key)
+        target = self._cache_path(model_key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_suffix(target.suffix + ".tmp")
+        with src.open("rb") as rf, tmp_path.open("wb") as wf:
+            shutil.copyfileobj(rf, wf)
+        expected = self._expected_sha256(model_key)
+        if expected and self._sha256_file(tmp_path) != expected:
+            tmp_path.unlink(missing_ok=True)
+            raise _ExecutionFailure("MODEL_HASH_MISMATCH", model_key)
+        tmp_path.replace(target)
+        return target
+
+    def _get_model_lock(self, model_key: str) -> threading.Lock:
+        with self._lock:
+            lock = self._model_locks.get(model_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._model_locks[model_key] = lock
+            return lock
+
+    def _touch_usage_state(self, model_key: str) -> None:
+        state = self._usage_guard._states.get(model_key)
+        if state is not None:
+            return
+        self._usage_guard.acquire_ref(model_key=model_key, task_id="bootstrap", lease_sec=60)
+        self._usage_guard.release_ref(model_key=model_key, task_id="bootstrap")
+
+    def _save_entry(self, entry: _ModelCacheEntry) -> None:
+        self._entries[entry.model_key] = entry
+        self._touch_usage_state(entry.model_key)
+        self._state_store.upsert_cache_entry(entry, self._relative_cache_path(entry.path))
+
+    def _remove_entry(self, model_key: str) -> None:
+        self._entries.pop(model_key, None)
+        self._usage_guard._states.pop(model_key, None)
+        self._state_store.delete_cache_entry(model_key)
+
+    def _load_persisted_index(self) -> None:
+        now = time.time()
+        loaded = self._state_store.load_cache_entries()
+        for item in loaded:
+            model_key = str(item.get("model_key", "")).strip()
+            relative_path = str(item.get("relative_path", "")).strip()
+            if not model_key or not relative_path:
+                continue
+            cache_path = self._abs_cache_path_from_relative(relative_path)
+            expected = self._expected_sha256(model_key)
+            if not self._is_valid(cache_path, expected):
+                self._state_store.delete_cache_entry(model_key)
+                continue
+            stat = cache_path.stat()
+            entry = _ModelCacheEntry(
+                model_key=model_key,
+                path=cache_path,
+                size_bytes=int(stat.st_size),
+                last_access_ts=max(float(item.get("last_access_ts", now) or now), 0.0),
+                expire_at_ts=max(float(item.get("expire_at_ts", now) or now), 0.0),
+                status=str(item.get("status", "ready") or "ready"),
+            )
+            self._entries[model_key] = entry
+            self._touch_usage_state(model_key)
+
+    def _parse_required_models(self, workflow_json: dict, webapp_node_info: list[dict] | None = None) -> list[str]:
+        result: list[str] = []
+        seen: set[str] = set()
+
+        def add_model(value: object) -> None:
+            text_value = str(value).strip()
+            if not text_value:
+                return
+            if text_value in seen:
+                return
+            seen.add(text_value)
+            result.append(text_value)
+
+        raw = workflow_json.get("required_models")
+        if isinstance(raw, list):
+            for item in raw:
+                add_model(item)
+        if result:
+            return result
+        keywords = ("model", "ckpt", "checkpoint", "lora", "vae", "clip", "unet")
+        for item in webapp_node_info or []:
+            if not isinstance(item, dict):
+                continue
+            field_name = str(item.get("fieldName", "")).lower()
+            field_type = str(item.get("fieldType", "")).upper()
+            if field_type in {"MODEL", "CHECKPOINT", "LORA", "VAE", "CLIP", "UNET"} or any(
+                key in field_name for key in keywords
+            ):
+                add_model(item.get("fieldValue"))
+        nodes = workflow_json.get("nodes")
+        if isinstance(nodes, list):
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                for key, value in node.items():
+                    if not isinstance(key, str):
+                        continue
+                    key_lower = key.lower()
+                    if not any(k in key_lower for k in keywords):
+                        continue
+                    if isinstance(value, str):
+                        add_model(value)
+                    elif isinstance(value, dict):
+                        for nested_key, nested_value in value.items():
+                            if isinstance(nested_key, str) and any(k in nested_key.lower() for k in keywords):
+                                if isinstance(nested_value, (str, int, float)):
+                                    add_model(nested_value)
+                    elif isinstance(value, list):
+                        for nested in value:
+                            if isinstance(nested, (str, int, float)):
+                                add_model(nested)
+                inputs = node.get("inputs")
+                if isinstance(inputs, dict):
+                    for input_key, input_value in inputs.items():
+                        if not isinstance(input_key, str):
+                            continue
+                        if not any(k in input_key.lower() for k in keywords):
+                            continue
+                        if isinstance(input_value, (str, int, float)):
+                            add_model(input_value)
+        return result
+
+    def prepare_for_task(
+        self,
+        task_id: str,
+        workflow_json: dict,
+        webapp_node_info: list[dict] | None = None,
+    ) -> list[str]:
+        required = self._parse_required_models(workflow_json, webapp_node_info=webapp_node_info)
+        if not required:
+            return []
+        acquired: list[str] = []
+        ttl_sec = int(self.settings.worker.MODEL_CACHE_DEFAULT_TTL_SEC)
+        retries = int(self.settings.worker.MODEL_DOWNLOAD_MAX_RETRY)
+        with self._lock:
+            self._usage_guard.recover_leases()
+        for model_key in required:
+            with self._lock:
+                self._usage_guard.acquire_ref(model_key=model_key, task_id=task_id, lease_sec=ttl_sec)
+            acquired.append(model_key)
+            model_lock = self._get_model_lock(model_key)
+            with model_lock:
+                now = time.time()
+                cache_path = self._cache_path(model_key)
+                expected = self._expected_sha256(model_key)
+                if self._is_valid(cache_path, expected):
+                    stat = cache_path.stat()
+                    with self._lock:
+                        self._save_entry(
+                            _ModelCacheEntry(
+                                model_key=model_key,
+                                path=cache_path,
+                                size_bytes=int(stat.st_size),
+                                last_access_ts=now,
+                                expire_at_ts=now + ttl_sec,
+                                status="ready",
+                            )
+                        )
+                    continue
+                ok = False
+                for attempt in range(retries + 1):
+                    try:
+                        cached = self._download_to_cache(model_key)
+                        stat = cached.stat()
+                        now = time.time()
+                        with self._lock:
+                            self._save_entry(
+                                _ModelCacheEntry(
+                                    model_key=model_key,
+                                    path=cached,
+                                    size_bytes=int(stat.st_size),
+                                    last_access_ts=now,
+                                    expire_at_ts=now + ttl_sec,
+                                    status="ready",
+                                )
+                            )
+                        ok = True
+                        break
+                    except _ExecutionFailure:
+                        raise
+                    except Exception as exc:
+                        if attempt >= retries:
+                            raise _ExecutionFailure("MODEL_CACHE_MISS_DOWNLOAD_FAILED", str(exc)) from exc
+                        time.sleep(min(2**attempt, 8))
+                if not ok:
+                    raise _ExecutionFailure("MODEL_CACHE_MISS_DOWNLOAD_FAILED", model_key)
+        return acquired
+
+    def release_after_task(self, task_id: str, model_keys: list[str]) -> None:
+        if not model_keys:
+            return
+        with self._lock:
+            for model_key in model_keys:
+                self._usage_guard.release_ref(model_key=model_key, task_id=task_id)
+                entry = self._entries.get(model_key)
+                if entry is not None:
+                    entry.last_access_ts = time.time()
+                    entry.expire_at_ts = entry.last_access_ts + int(self.settings.worker.MODEL_CACHE_DEFAULT_TTL_SEC)
+                    self._save_entry(entry)
+
+    def _evict_model_locked(self, model_key: str) -> bool:
+        entry = self._entries.get(model_key)
+        if entry is None:
+            self._remove_entry(model_key)
+            return False
+        if self._evictor.evict(model_key):
+            try:
+                entry.path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            self._remove_entry(model_key)
+            return True
+        return False
+
+    def cleanup_cold_entries(self) -> int:
+        now = time.time()
+        interval = max(30, min(300, int(self.settings.worker.MODEL_CACHE_DEFAULT_TTL_SEC / 4)))
+        with self._lock:
+            if now - self._last_cold_cleanup_ts < interval:
+                return 0
+            self._last_cold_cleanup_ts = now
+            removed = 0
+            for model_key, entry in list(self._entries.items()):
+                state = self._usage_guard._states.get(model_key)
+                ref_count = int(state.ref_count) if state is not None else 0
+                if ref_count > 0:
+                    continue
+                if entry.expire_at_ts > now:
+                    continue
+                if self._evict_model_locked(model_key):
+                    removed += 1
+            return removed
+
+    def evict_if_needed(self) -> None:
+        with self._lock:
+            max_bytes = int(self.settings.worker.MODEL_CACHE_MAX_BYTES)
+            high = int(max_bytes * float(self.settings.worker.MODEL_CACHE_HIGH_WATERMARK))
+            low = int(max_bytes * float(self.settings.worker.MODEL_CACHE_LOW_WATERMARK))
+            used = sum(int(item.size_bytes) for item in self._entries.values())
+            if used <= high:
+                return
+            for model_key in self._evictor.select_candidates(used - low):
+                entry = self._entries.get(model_key)
+                if entry is None:
+                    self._remove_entry(model_key)
+                    continue
+                if self._evict_model_locked(model_key):
+                    used -= int(entry.size_bytes)
+                    if used <= low:
+                        break
+
+    def heartbeat_payload(self) -> tuple[list[dict], int, float, bool]:
+        self.cleanup_cold_entries()
+        with self._lock:
+            models: list[dict] = []
+            total_bytes = 0
+            pinned_bytes = 0
+            for model_key, entry in self._entries.items():
+                state = self._usage_guard._states.get(model_key)
+                ref_count = int(state.ref_count) if state is not None else 0
+                pin = bool(state.pin) if state is not None else False
+                total_bytes += int(entry.size_bytes)
+                if pin:
+                    pinned_bytes += int(entry.size_bytes)
+                models.append(
+                    {
+                        "model_key": model_key,
+                        "status": entry.status,
+                        "ref_count": ref_count,
+                        "pin": pin,
+                        "size_bytes": int(entry.size_bytes),
+                        "last_access_at": isoformat_utc8(datetime.fromtimestamp(entry.last_access_ts, tz=UTC8)),
+                        "source": "heartbeat",
+                    }
+                )
+            max_bytes = max(1, int(self.settings.worker.MODEL_CACHE_MAX_BYTES))
+            pinned_ratio = min(1.0, pinned_bytes / max_bytes)
+            cache_full = total_bytes > int(max_bytes * float(self.settings.worker.MODEL_CACHE_HIGH_WATERMARK))
+            return models, pinned_bytes, pinned_ratio, cache_full
+
+
+class _MasterClient:
+    def __init__(self, *, base_url: str, worker_token: str, timeout_sec: int) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.worker_token = worker_token
+        self.timeout_sec = timeout_sec
+
+    def _headers(self) -> dict[str, str]:
+        return {"x-worker-token": self.worker_token}
+
+    def register(self, *, worker_id: str, hostname: str, ip: str, max_concurrency: int, gpus: list[dict]) -> None:
+        url = _join_url(self.base_url, "/internal/v1/worker/register")
+        payload = {
+            "worker_id": worker_id,
+            "hostname": hostname,
+            "ip": ip,
+            "max_concurrency": max_concurrency,
+            "gpus": gpus,
+        }
+        resp = _http_request_json(
+            method="POST",
+            url=url,
+            payload=payload,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            _raise_master_client_error("register", resp)
+
+    def heartbeat(
+        self,
+        *,
+        worker_id: str,
+        status: str | None = None,
+        gpus: list[dict] | None = None,
+        model_cache_items: list[dict] | None = None,
+        pinned_bytes: int,
+        pinned_ratio: float,
+        cache_full: bool,
+        gpu_state_version: int = 0,
+        gpu_state_timestamp: str | None = None,
+        gpu_state_signature: str | None = None,
+    ) -> dict | None:
+        url = _join_url(self.base_url, "/internal/v1/worker/heartbeat")
+        payload = {
+            "worker_id": worker_id,
+            "status": status,
+            "gpus": gpus,
+            "model_cache_items": model_cache_items,
+            "pinned_bytes": pinned_bytes,
+            "pinned_ratio": pinned_ratio,
+            "cache_full": cache_full,
+            "gpu_state_version": int(gpu_state_version or 0),
+            "gpu_state_timestamp": gpu_state_timestamp,
+            "gpu_state_signature": gpu_state_signature,
+        }
+        resp = _http_request_json(
+            method="POST",
+            url=url,
+            payload=payload,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            _raise_master_client_error("heartbeat", resp)
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return data
+
+    def report_state(
+        self,
+        *,
+        worker_id: str,
+        status: str,
+        gpus: list[dict],
+        model_cache_items: list[dict],
+        pinned_bytes: int,
+        pinned_ratio: float,
+        cache_full: bool,
+        gpu_state_version: int = 0,
+        gpu_state_timestamp: str | None = None,
+        gpu_state_signature: str | None = None,
+    ) -> dict | None:
+        url = _join_url(self.base_url, "/internal/v1/worker/state/report")
+        payload = {
+            "worker_id": worker_id,
+            "status": status,
+            "gpus": gpus,
+            "model_cache_items": model_cache_items,
+            "pinned_bytes": pinned_bytes,
+            "pinned_ratio": pinned_ratio,
+            "cache_full": cache_full,
+            "gpu_state_version": int(gpu_state_version or 0),
+            "gpu_state_timestamp": gpu_state_timestamp,
+            "gpu_state_signature": gpu_state_signature,
+        }
+        resp = _http_request_json(
+            method="POST",
+            url=url,
+            payload=payload,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            _raise_master_client_error("state_report", resp)
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return data
+
+    def push_gpu_state(
+        self,
+        *,
+        worker_id: str,
+        status: str,
+        gpus: list[dict],
+        model_cache_items: list[dict],
+        pinned_bytes: int,
+        pinned_ratio: float,
+        cache_full: bool,
+        gpu_state_version: int,
+        gpu_state_timestamp: str,
+        gpu_state_signature: str | None = None,
+    ) -> dict | None:
+        url = _join_url(self.base_url, "/internal/v1/worker/gpu-state/push")
+        payload = {
+            "worker_id": worker_id,
+            "status": status,
+            "gpus": gpus,
+            "model_cache_items": model_cache_items,
+            "pinned_bytes": pinned_bytes,
+            "pinned_ratio": pinned_ratio,
+            "cache_full": cache_full,
+            "gpu_state_version": int(gpu_state_version or 0),
+            "gpu_state_timestamp": gpu_state_timestamp,
+            "gpu_state_signature": gpu_state_signature,
+        }
+        resp = _http_request_json(
+            method="POST",
+            url=url,
+            payload=payload,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            _raise_master_client_error("push_gpu_state", resp)
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return data
+
+    def poll(self, *, worker_id: str) -> dict | None:
+        url = _join_url(self.base_url, "/internal/v1/worker/poll")
+        payload = {"worker_id": worker_id}
+        resp = _http_request_json(
+            method="POST",
+            url=url,
+            payload=payload,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            _raise_master_client_error("poll", resp)
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return data
+
+    def ack_dispatch(self, *, worker_id: str, items: list[dict]) -> dict | None:
+        url = _join_url(self.base_url, "/internal/v1/worker/task/ack")
+        payload = {"worker_id": worker_id, "items": items}
+        resp = _http_request_json(
+            method="POST",
+            url=url,
+            payload=payload,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            _raise_master_client_error("ack_dispatch", resp)
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return data
+
+    def report(
+        self,
+        *,
+        worker_id: str,
+        task_id: str,
+        status: str,
+        progress: int | None = None,
+        outputs: list[dict] | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        node_errors: dict | None = None,
+        remote_task_id: str | None = None,
+    ) -> None:
+        url = _join_url(self.base_url, f"/internal/v1/worker/task/{task_id}/report")
+        payload = {
+            "worker_id": worker_id,
+            "status": status,
+            "progress": progress,
+            "outputs": outputs,
+            "error_code": error_code,
+            "error_message": error_message,
+            "node_errors": node_errors,
+            "remote_task_id": remote_task_id,
+        }
+        resp = _http_request_json(
+            method="POST",
+            url=url,
+            payload=payload,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            _raise_master_client_error("report", resp)
+
+    def get_task_status(self, task_id: str) -> str | None:
+        url = _join_url(self.base_url, f"/api/v1/task/{task_id}")
+        resp = _http_request_json(
+            method="GET",
+            url=url,
+            payload=None,
+            headers=self._headers(),
+            timeout_sec=self.timeout_sec,
+        )
+        if resp.status >= 400:
+            return None
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        status = data.get("status")
+        return str(status) if status is not None else None
+
+    def download_input_file(self, *, task_id: str, filename: str) -> bytes:
+        safe_name = PurePath(filename).name
+        if not safe_name or safe_name != filename or ".." in PurePath(filename).parts:
+            raise RuntimeError("invalid_input_filename")
+        task_part = urllib.parse.quote(str(task_id).strip(), safe="")
+        file_part = urllib.parse.quote(safe_name, safe="")
+        url = _join_url(self.base_url, f"/internal/file/{task_part}/{file_part}?kind=input")
+        req = urllib.request.Request(url=url, method="GET")
+        headers = self._headers()
+        for k, v in headers.items():
+            if v:
+                req.add_header(k, v)
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            return resp.read()
+
+
+class _ComfyWebAppClient:
+    def __init__(self, *, base_url: str, timeout_sec: int) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout_sec = timeout_sec
+
+    def create_webapp(self, *, name: str, workflow: dict) -> str:
+        url = _join_url(self.base_url, "/api/webapp/create")
+        payload = {"name": name, "description": "", "workflow": workflow}
+        resp = _http_request_json(method="POST", url=url, payload=payload, headers=None, timeout_sec=self.timeout_sec)
+        if resp.status >= 400:
+            raise _ExecutionFailure("WEBAPP_CREATE_FAILED", f"status={resp.status}:{resp.raw[:200]!r}")
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict) or not data.get("id"):
+            raise RuntimeError("comfy_create_invalid_response")
+        return str(data["id"])
+
+    def run_webapp(self, *, webapp_id: str, node_info_list: list[dict], api_key: str) -> str:
+        url = _join_url(self.base_url, "/api/webapp/run")
+        payload = {
+            "webappId": webapp_id,
+            "nodeInfoList": node_info_list,
+            "apiKey": api_key or None,
+            "tempFiles": [],
+        }
+        resp = _http_request_json(method="POST", url=url, payload=payload, headers=None, timeout_sec=self.timeout_sec)
+        if resp.status >= 400:
+            if resp.status in {408, 504}:
+                raise _ExecutionFailure("WEBAPP_RUN_TIMEOUT", f"status={resp.status}:{resp.raw[:200]!r}")
+            raise _ExecutionFailure("WEBAPP_RUN_FAILED", f"status={resp.status}:{resp.raw[:200]!r}")
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict):
+            code = str((resp.data or {}).get("code") or "").strip() if isinstance(resp.data, dict) else ""
+            message = str((resp.data or {}).get("message") or "").strip() if isinstance(resp.data, dict) else ""
+            detail = f"code={code};message={message};raw={resp.raw[:200]!r}"
+            raise _ExecutionFailure("WEBAPP_RUN_INVALID_RESPONSE", detail)
+        raw_task_id = data.get("taskId")
+        task_id = str(raw_task_id or "").strip()
+        if not task_id:
+            code = str((resp.data or {}).get("code") or "").strip() if isinstance(resp.data, dict) else ""
+            message = str((resp.data or {}).get("message") or "").strip() if isinstance(resp.data, dict) else ""
+            detail = f"code={code};message={message};raw={resp.raw[:200]!r}"
+            raise _ExecutionFailure("WEBAPP_RUN_INVALID_RESPONSE", detail)
+        return task_id
+
+    def restore_file(self, *, file_content_b64: str, original_filename: str) -> str:
+        url = _join_url(self.base_url, "/api/webapp/restore-file")
+        payload = {"fileContent": file_content_b64, "originalFilename": original_filename}
+        resp = _http_request_json(method="POST", url=url, payload=payload, headers=None, timeout_sec=self.timeout_sec)
+        if resp.status >= 400:
+            if resp.status in {408, 504}:
+                raise _ExecutionFailure("RESTORE_FILE_TIMEOUT", f"status={resp.status}:{resp.raw[:200]!r}")
+            raise _ExecutionFailure("RESTORE_FILE_FAILED", f"status={resp.status}:{resp.raw[:200]!r}")
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        if not isinstance(data, dict) or not data.get("filename"):
+            raise RuntimeError("comfy_restore_invalid_response")
+        return str(data["filename"])
+
+    def get_task(self, *, task_id: str) -> dict | None:
+        url = _join_url(self.base_url, f"/api/webapp/task/{task_id}")
+        resp = _http_request_json(method="GET", url=url, payload=None, headers=None, timeout_sec=self.timeout_sec)
+        if resp.status >= 400:
+            return None
+        data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
+        return data if isinstance(data, dict) else None
+
+    def cancel_task(self, *, task_id: str) -> None:
+        url = _join_url(self.base_url, f"/api/webapp/task/{task_id}/cancel")
+        resp = _http_request_json(method="POST", url=url, payload={}, headers=None, timeout_sec=self.timeout_sec)
+        if resp.status >= 400:
+            raise _ExecutionFailure("WEBAPP_CANCEL_FAILED", f"status={resp.status}:{resp.raw[:200]!r}")
+
+    def download_output_file(self, *, task_id: str, filename: str) -> bytes:
+        safe_name = PurePath(filename).name
+        if not safe_name or safe_name != filename or ".." in PurePath(filename).parts:
+            raise RuntimeError("invalid_output_filename")
+        url = _join_url(self.base_url, f"/api/webapp/task/{task_id}/download/{safe_name}")
+        return _http_request_bytes(url=url, timeout_sec=self.timeout_sec)
+
+    def get_queue_task_counts(self) -> tuple[bool, int]:
+        url = _join_url(self.base_url, "/queue")
+        resp = _http_request_json(method="GET", url=url, payload=None, headers=None, timeout_sec=self.timeout_sec)
+        if resp.status >= 400 or not isinstance(resp.data, dict):
+            return False, 0
+        queue_running = resp.data.get("queue_running")
+        queue_pending = resp.data.get("queue_pending")
+        running_count = len(queue_running) if isinstance(queue_running, list) else 0
+        pending_count = len(queue_pending) if isinstance(queue_pending, list) else 0
+        total_count = running_count + pending_count
+        return running_count >= 1, total_count
+
+
+def _safe_task_filename(filename: str, error_code: str) -> str:
+    safe_name = PurePath(filename).name
+    if not safe_name or safe_name != filename or ".." in PurePath(filename).parts:
+        raise _ExecutionFailure(error_code, filename)
+    return safe_name
+
+
+def _build_inline_input_filename(node_id: str, field_name: str, original_filename: str) -> str:
+    def _sanitize(value: str) -> str:
+        return "".join(ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in value) or "value"
+
+    original_safe = _safe_task_filename(original_filename, "INVALID_INLINE_IMAGE_FILENAME")
+    return f"{_sanitize(node_id)}_{_sanitize(field_name)}_{original_safe}"
+
+
+def _build_task_relative_input_path(task_id: str, filename: str) -> str:
+    safe_name = _safe_task_filename(filename, "INVALID_INPUT_FILENAME")
+    safe_task_id = "".join(ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in str(task_id)) or "task"
+    return f"{safe_task_id}/{safe_name}"
+
+
+def _synthesize_inline_image_inputs(
+    *,
+    task_id: str,
+    node_info_list: list[dict],
+    gateway,
+) -> list[dict]:
+    synthesized: list[dict] = []
+    for item in node_info_list:
+        if not isinstance(item, dict):
+            continue
+        field_type = str(item.get("fieldType") or "").strip().upper()
+        file_content = item.get("fileContent")
+        if field_type != "IMAGE" or not isinstance(file_content, str) or not file_content.strip():
+            continue
+        node_id = str(item.get("nodeId", "")).strip()
+        field_name = str(item.get("fieldName", "")).strip()
+        if not node_id or not field_name:
+            raise _ExecutionFailure("INVALID_INLINE_IMAGE_FIELD", f"task_id={task_id}")
+        original_filename = str(item.get("originalFilename") or item.get("fieldValue") or "image.png").strip()
+        safe_original = _safe_task_filename(original_filename, "INVALID_INLINE_IMAGE_FILENAME")
+        try:
+            file_bytes = base64.b64decode(file_content.encode("utf-8"), validate=True)
+        except Exception as exc:
+            raise _ExecutionFailure("INVALID_INLINE_IMAGE_FILE_CONTENT", f"task_id={task_id}:{field_name}") from exc
+        stored = gateway.save_input(
+            task_id,
+            _build_inline_input_filename(node_id, field_name, safe_original),
+            io.BytesIO(file_bytes),
+        )
+        synthesized.append(
+            {
+                "nodeId": node_id,
+                "fieldName": field_name,
+                "fileName": stored.filename,
+                "originalFilename": safe_original,
+                "_local_only": True,
+            }
+        )
+    return synthesized
+
+
+def _cleanup_task_input_files(*, task_id: str, gateway, input_files: list[dict]) -> None:
+    file_names = {
+        _safe_task_filename(str(item.get("fileName", "")).strip(), "INVALID_INLINE_IMAGE_FILENAME")
+        for item in input_files
+        if isinstance(item, dict) and str(item.get("fileName", "")).strip()
+    }
+    for file_name in file_names:
+        path = Path(gateway.get_input_path(task_id, file_name))
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        parent = path.parent
+        try:
+            if parent.exists() and parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+        except Exception:
+            pass
+
+
+def _execute_one_task(
+    *,
+    master: _MasterClient,
+    comfy: _ComfyWebAppClient,
+    worker_id: str,
+    task_id: str,
+    workflow_json: dict,
+    webapp_id: str | None,
+    webapp_node_info: list[dict],
+    input_files: list[dict],
+    comfy_api_key: str,
+    input_delivery_mode: str,
+    model_cache_runtime: _ModelCacheRuntime,
+    webapp_bindings: _WebappBindingStore,
+) -> None:
+    settings = get_settings()
+    logger = logging.getLogger("worker.runtime")
+    gateway = build_storage_gateway(settings)
+    run_retry_times = max(0, int(settings.worker.WEBAPP_RUN_RETRY_TIMES))
+    status_poll_interval_sec = max(1, int(settings.worker.WEBAPP_STATUS_POLL_INTERVAL_SEC))
+    run_timeout_sec = max(30, int(settings.worker.WEBAPP_RUN_TIMEOUT_SEC))
+    output_download_retry_times = max(0, int(settings.worker.OUTPUT_DOWNLOAD_RETRY_TIMES))
+
+    acquired_models: list[str] = []
+    task_input_files: list[dict] = []
+    last_runtime_state_report_at = 0.0
+
+    def _push_runtime_state(force: bool = False) -> None:
+        nonlocal last_runtime_state_report_at
+        now = time.time()
+        if not force and now - last_runtime_state_report_at < 1:
+            return
+        try:
+            model_cache_items, pinned_bytes, pinned_ratio, cache_full = model_cache_runtime.heartbeat_payload()
+            ratio_hit = float(pinned_ratio) >= float(settings.api.CACHE_PINNED_ALERT_RATIO)
+            bytes_threshold = int(settings.api.CACHE_PINNED_ALERT_BYTES)
+            bytes_hit = bytes_threshold > 0 and int(pinned_bytes) >= bytes_threshold
+            status = "cache_blocked" if bool(cache_full or ratio_hit or bytes_hit) else "online"
+            master.report_state(
+                worker_id=worker_id,
+                status=status,
+                gpus=_collect_gpus(),
+                model_cache_items=model_cache_items,
+                pinned_bytes=int(pinned_bytes),
+                pinned_ratio=float(pinned_ratio),
+                cache_full=bool(cache_full),
+            )
+            last_runtime_state_report_at = now
+        except Exception:
+            pass
+    try:
+        logger.info("task_start", extra={"event": "task_start", "task_id": task_id, "worker_id": worker_id})
+        current = master.get_task_status(task_id)
+        if current in {"cancelled", "cancelling"}:
+            master.report(worker_id=worker_id, task_id=task_id, status="cancelled", progress=0)
+            return
+
+        acquired_models = model_cache_runtime.prepare_for_task(
+            task_id=task_id,
+            workflow_json=workflow_json,
+            webapp_node_info=webapp_node_info,
+        )
+        model_cache_runtime.evict_if_needed()
+
+        target_webapp_id = ""
+        if webapp_id:
+            target_webapp_id = webapp_bindings.get(webapp_id) or str(webapp_id)
+        if not target_webapp_id:
+            target_webapp_id = comfy.create_webapp(name=f"task-{task_id}", workflow=workflow_json)
+            if webapp_id:
+                webapp_bindings.bind(webapp_id, target_webapp_id)
+
+        mode = str(input_delivery_mode or "path_mount").strip().lower()
+        if mode == "path_mount" and settings.storage.STORAGE_MODE == "master_proxy":
+            mode = "restore_file_api"
+        if mode not in {"path_mount", "restore_file_api", "nodeinfo_base64"}:
+            raise RuntimeError(f"invalid_input_delivery_mode:{mode}")
+        node_info_list: list[dict] = [dict(item) for item in (webapp_node_info or []) if isinstance(item, dict)]
+        synthesized_input_files = _synthesize_inline_image_inputs(
+            task_id=task_id,
+            node_info_list=node_info_list,
+            gateway=gateway,
+        )
+        task_input_files = [
+            dict(item) for item in (input_files or []) if isinstance(item, dict)
+        ] + synthesized_input_files
+        for item in task_input_files:
+            node_id = str(item.get("nodeId", "")).strip()
+            field_name = item.get("fieldName")
+            file_name = str(item.get("fileName", "")).strip()
+            if not node_id or not file_name:
+                raise RuntimeError("invalid_input_files")
+            if not field_name:
+                raise RuntimeError("input_file_fieldName_required")
+            safe_name = _safe_task_filename(file_name, "INVALID_INPUT_FILENAME")
+            original_filename = str(item.get("originalFilename") or safe_name).strip()
+            safe_original_name = _safe_task_filename(original_filename, "INVALID_INLINE_IMAGE_FILENAME")
+            existing = next(
+                (
+                    e
+                    for e in node_info_list
+                    if str(e.get("nodeId", "")).strip() == node_id
+                    and str(e.get("fieldName", "")).strip() == str(field_name)
+                ),
+                None,
+            )
+            payload = {
+                "nodeId": node_id,
+                "fieldName": str(field_name),
+                "fieldType": "IMAGE",
+            }
+            if mode == "path_mount":
+                payload["fieldValue"] = _build_task_relative_input_path(task_id, safe_name)
+            else:
+                file_bytes: bytes
+                if item.get("_local_only"):
+                    with gateway.open_stream(task_id, safe_name, kind="input") as rf:
+                        file_bytes = rf.read()
+                elif settings.storage.STORAGE_MODE == "master_proxy":
+                    file_bytes = master.download_input_file(task_id=task_id, filename=safe_name)
+                else:
+                    with gateway.open_stream(task_id, safe_name, kind="input") as rf:
+                        file_bytes = rf.read()
+                file_content_b64 = base64.b64encode(file_bytes).decode("utf-8")
+                if mode == "restore_file_api":
+                    restored_name = comfy.restore_file(
+                        file_content_b64=file_content_b64,
+                        original_filename=safe_original_name,
+                    )
+                    payload["fieldValue"] = restored_name
+                else:
+                    payload["fieldValue"] = safe_name
+                    payload["fileContent"] = file_content_b64
+                    payload["originalFilename"] = safe_original_name
+            if existing is None:
+                node_info_list.append(payload)
+            else:
+                existing.pop("fileContent", None)
+                existing.pop("originalFilename", None)
+                existing.update(payload)
+
+        remote_task_id: str | None = None
+        for attempt in range(run_retry_times + 1):
+            try:
+                remote_task_id = comfy.run_webapp(
+                    webapp_id=str(target_webapp_id),
+                    node_info_list=node_info_list,
+                    api_key=comfy_api_key,
+                )
+                break
+            except _ExecutionFailure as exc:
+                if webapp_id and exc.error_code == "WEBAPP_RUN_FAILED":
+                    target_webapp_id = comfy.create_webapp(name=f"webapp-{webapp_id}", workflow=workflow_json)
+                    webapp_bindings.bind(webapp_id, target_webapp_id)
+                    continue
+                raise
+            except Exception as exc:
+                if not _is_retryable_io_error(exc):
+                    raise
+                if attempt >= run_retry_times:
+                    raise _ExecutionFailure("WEBAPP_RUN_TIMEOUT", str(exc)) from exc
+                time.sleep(min(2**attempt, 8))
+        if not remote_task_id:
+            raise _ExecutionFailure("WEBAPP_RUN_INVALID_RESPONSE", "missing_remote_task_id")
+        master.report(worker_id=worker_id, task_id=task_id, status="running", progress=1, remote_task_id=remote_task_id)
+        _push_runtime_state(force=True)
+        logger.info(
+            "task_running",
+            extra={
+                "event": "task_running",
+                "task_id": task_id,
+                "worker_id": worker_id,
+                "remote_task_id": remote_task_id,
+            },
+        )
+
+        last_report_at = 0.0
+        status_deadline = time.time() + run_timeout_sec
+        while True:
+            current = master.get_task_status(task_id)
+            if current in {"cancelled", "cancelling"}:
+                try:
+                    comfy.cancel_task(task_id=remote_task_id)
+                finally:
+                    master.report(worker_id=worker_id, task_id=task_id, status="cancelled", progress=0)
+                return
+
+            remote: dict | None = None
+            try:
+                remote = comfy.get_task(task_id=remote_task_id)
+            except Exception as exc:
+                if not _is_retryable_io_error(exc):
+                    raise
+            if remote is None:
+                if time.time() >= status_deadline:
+                    raise _ExecutionFailure("WEBAPP_STATUS_TIMEOUT", f"task_id={remote_task_id}")
+                time.sleep(status_poll_interval_sec)
+                continue
+
+            remote_status = str(remote.get("status", "")).lower()
+            remote_progress = remote.get("progress", 0.0)
+            progress_int: int | None = None
+            if isinstance(remote_progress, (int, float)):
+                progress_int = max(0, min(99, int(float(remote_progress) * 100)))
+
+            now = time.time()
+            if progress_int is not None and now - last_report_at >= 2:
+                master.report(worker_id=worker_id, task_id=task_id, status="running", progress=progress_int)
+                last_report_at = now
+            _push_runtime_state()
+
+            if remote_status in {"pending", "running"}:
+                if time.time() >= status_deadline:
+                    raise _ExecutionFailure("WEBAPP_STATUS_TIMEOUT", f"task_id={remote_task_id}")
+                time.sleep(status_poll_interval_sec)
+                continue
+
+            if remote_status == "completed":
+                output_files = remote.get("outputFiles") or []
+                outputs: list[dict] = []
+                for out in output_files:
+                    if not isinstance(out, dict):
+                        continue
+                    filename = str(out.get("savedFilename") or out.get("filename") or "").strip()
+                    if not filename:
+                        continue
+                    data: bytes | None = None
+                    for attempt in range(output_download_retry_times + 1):
+                        try:
+                            data = comfy.download_output_file(task_id=remote_task_id, filename=filename)
+                            break
+                        except Exception as exc:
+                            if not _is_retryable_io_error(exc):
+                                raise
+                            if attempt >= output_download_retry_times:
+                                raise _ExecutionFailure("OUTPUT_DOWNLOAD_TIMEOUT", str(exc)) from exc
+                            time.sleep(min(2**attempt, 8))
+                    if data is None:
+                        raise _ExecutionFailure("OUTPUT_DOWNLOAD_TIMEOUT", f"filename={filename}")
+                    with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                        tmp.write(data)
+                        tmp_path = tmp.name
+                    try:
+                        stored = gateway.save_output(task_id, PurePath(filename).name, tmp_path)
+                    finally:
+                        try:
+                            Path(tmp_path).unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                    outputs.append(
+                        {
+                            "filename": stored.filename,
+                            "url": f"/api/v1/task/{task_id}/output/{stored.filename}",
+                            "size_bytes": stored.size_bytes,
+                            "sha256": stored.sha256,
+                        }
+                    )
+                master.report(worker_id=worker_id, task_id=task_id, status="completed", progress=100, outputs=outputs)
+                _push_runtime_state(force=True)
+                logger.info(
+                    "task_completed",
+                    extra={
+                        "event": "task_completed",
+                        "task_id": task_id,
+                        "worker_id": worker_id,
+                        "outputs": len(outputs),
+                    },
+                )
+                return
+
+            if remote_status in {"cancelled", "cancelling"}:
+                master.report(worker_id=worker_id, task_id=task_id, status="cancelled", progress=0)
+                _push_runtime_state(force=True)
+                logger.info(
+                    "task_cancelled",
+                    extra={"event": "task_cancelled", "task_id": task_id, "worker_id": worker_id},
+                )
+                return
+
+            if remote_status == "failed":
+                error_message = remote.get("error") or "comfy_task_failed"
+                failed_reason = remote.get("failedReason")
+                if failed_reason:
+                    error_message = f"{error_message}:{failed_reason}"
+                master.report(
+                    worker_id=worker_id,
+                    task_id=task_id,
+                    status="failed",
+                    progress=0,
+                    error_code="COMFY_EXEC_FAILED",
+                    error_message=str(error_message),
+                )
+                _push_runtime_state(force=True)
+                logger.warning(
+                    "task_failed_remote",
+                    extra={"event": "task_failed_remote", "task_id": task_id, "worker_id": worker_id},
+                )
+                return
+
+            raise RuntimeError(f"unknown_remote_status:{remote_status}")
+    except _ExecutionFailure as exc:
+        logger.error(
+            "task_failed_execution",
+            extra={
+                "event": "task_failed_execution",
+                "task_id": task_id,
+                "worker_id": worker_id,
+                "error_code": exc.error_code,
+            },
+        )
+        try:
+            master.report(
+                worker_id=worker_id,
+                task_id=task_id,
+                status="failed",
+                progress=0,
+                error_code=exc.error_code,
+                error_message=exc.error_message,
+            )
+        except Exception:
+            pass
+    except Exception as exc:
+        logger.error(
+            "task_failed_exception",
+            extra={"event": "task_failed_exception", "task_id": task_id, "worker_id": worker_id},
+        )
+        try:
+            master.report(
+                worker_id=worker_id,
+                task_id=task_id,
+                status="failed",
+                progress=0,
+                error_code="WORKER_EXEC_EXCEPTION",
+                error_message=str(exc),
+            )
+        except Exception:
+            pass
+    finally:
+        try:
+            if settings.worker.DELETE_INPUT_FILES_AFTER_TASK:
+                _cleanup_task_input_files(task_id=task_id, gateway=gateway, input_files=task_input_files)
+        except Exception:
+            pass
+        try:
+            model_cache_runtime.release_after_task(task_id=task_id, model_keys=acquired_models)
+            model_cache_runtime.evict_if_needed()
+        except Exception:
+            pass
+        _push_runtime_state(force=True)
+        logger.info("task_finish", extra={"event": "task_finish", "task_id": task_id, "worker_id": worker_id})
+
+
+def boot_worker() -> None:
+    settings = get_settings()
+    init_logging(settings.app.LOG_LEVEL, service="worker", env=settings.app.APP_ENV)
+    if not settings.security.WORKER_TOKEN:
+        raise ValueError("WORKER_TOKEN 缺失")
+    if not settings.worker.MASTER_URL:
+        raise ValueError("MASTER_URL 缺失")
+    if not settings.worker.WORKER_ID:
+        raise ValueError("WORKER_ID 缺失")
+    if not settings.worker.COMFY_WEBAPP_URL:
+        raise ValueError("COMFY_WEBAPP_URL 缺失")
+    _ = settings.storage.STORAGE_MODE
+
+    worker_id = settings.worker.WORKER_ID
+    hostname = settings.worker.WORKER_HOSTNAME.strip() or socket.gethostname()
+    ip = settings.worker.WORKER_IP.strip() or _guess_ip()
+    master = _MasterClient(
+        base_url=settings.worker.MASTER_URL,
+        worker_token=settings.security.WORKER_TOKEN,
+        timeout_sec=settings.http.READ_TIMEOUT_SEC,
+    )
+    comfy = _ComfyWebAppClient(base_url=settings.worker.COMFY_WEBAPP_URL, timeout_sec=settings.http.READ_TIMEOUT_SEC)
+    runtime_storage_root = (
+        settings.worker.MODEL_CACHE_ROOT.strip()
+        or settings.storage.STORAGE_SHARED_ROOT.strip()
+        or settings.storage.STORAGE_FILE_SERVER_ROOT.strip()
+        or str(Path.cwd().joinpath(".worker_storage"))
+    )
+    runtime_state_path = Path(runtime_storage_root).joinpath("runtime_state.sqlite3")
+    runtime_state_store = _WorkerRuntimeStateStore(runtime_state_path)
+    model_cache_runtime = _ModelCacheRuntime(runtime_state_store)
+    webapp_bindings = _WebappBindingStore(runtime_state_store)
+
+    gpu_state_lock = threading.Lock()
+    gpu_state: dict[str, object] = {
+        "version": 0,
+        "timestamp": isoformat_utc8(now_utc8()),
+        "signature": "",
+        "gpus": [],
+        "last_push_ts": 0.0,
+        "last_verify_ts": 0.0,
+        "mismatch_total": 0,
+    }
+    gpu_status_by_index: dict[int, dict[str, datetime | None]] = {}
+    gpu_normal_utilization_percent = int(settings.scheduling.GPU_NORMAL_UTILIZATION_PERCENT)
+    gpu_normal_sustained_sec = int(settings.scheduling.GPU_NORMAL_SUSTAINED_SEC)
+    gpu_overload_memory_usage_percent = float(settings.scheduling.GPU_OVERLOAD_MEMORY_USAGE_PERCENT)
+    gpu_overload_utilization_percent = int(settings.scheduling.GPU_OVERLOAD_UTILIZATION_PERCENT)
+    gpu_overload_sustained_sec = int(settings.scheduling.GPU_OVERLOAD_SUSTAINED_SEC)
+
+    def _gpu_signature(gpus: list[dict]) -> str:
+        return json.dumps(gpus, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    def _annotate_gpu_states(gpus: list[dict]) -> list[dict]:
+        sampled_at = now_utc8()
+        rows: list[dict] = []
+        seen_gpu_indexes: set[int] = set()
+        for default_index, gpu in enumerate(gpus):
+            if not isinstance(gpu, dict):
+                continue
+            try:
+                gpu_index = int(gpu.get("gpu_index", default_index))
+            except Exception:
+                gpu_index = default_index
+            seen_gpu_indexes.add(gpu_index)
+            prev_state = gpu_status_by_index.get(gpu_index) or {}
+            prev_normal_since = prev_state.get("normal_since")
+            prev_overload_since = prev_state.get("overload_since")
+            utilization_percent = int(gpu.get("utilization_percent", 0) or 0)
+            total_memory_mb = int(gpu.get("total_memory_mb", 0) or 0)
+            used_memory_mb = int(gpu.get("used_memory_mb", 0) or 0)
+            memory_usage_percent = ((used_memory_mb / total_memory_mb) * 100) if total_memory_mb > 0 else 0.0
+            normal_condition_met = utilization_percent < gpu_normal_utilization_percent
+            overload_condition_met = (
+                total_memory_mb > 0
+                and memory_usage_percent > gpu_overload_memory_usage_percent
+                and utilization_percent > gpu_overload_utilization_percent
+            )
+            normal_since: datetime | None = prev_normal_since if isinstance(prev_normal_since, datetime) else None
+            overload_since: datetime | None = prev_overload_since if isinstance(prev_overload_since, datetime) else None
+            if normal_condition_met:
+                normal_since = normal_since or sampled_at
+            else:
+                normal_since = None
+            if overload_condition_met:
+                overload_since = overload_since or sampled_at
+            else:
+                overload_since = None
+            normal_duration_sec = (
+                max(0, int((sampled_at - normal_since).total_seconds())) if normal_since is not None else 0
+            )
+            overload_duration_sec = (
+                max(0, int((sampled_at - overload_since).total_seconds())) if overload_since is not None else 0
+            )
+            is_normal = normal_condition_met and normal_duration_sec >= gpu_normal_sustained_sec
+            is_overloaded = overload_condition_met and overload_duration_sec >= gpu_overload_sustained_sec
+            gpu_status_by_index[gpu_index] = {
+                "normal_since": normal_since,
+                "overload_since": overload_since,
+            }
+            next_gpu = dict(gpu)
+            next_gpu["normal_since"] = isoformat_utc8(normal_since) if normal_since is not None else None
+            next_gpu["overload_since"] = isoformat_utc8(overload_since) if overload_since is not None else None
+            next_gpu["is_normal"] = bool(is_normal)
+            next_gpu["is_overloaded"] = bool(is_overloaded)
+            rows.append(next_gpu)
+        stale_indexes = [idx for idx in gpu_status_by_index.keys() if idx not in seen_gpu_indexes]
+        for idx in stale_indexes:
+            gpu_status_by_index.pop(idx, None)
+        return rows
+
+    def _refresh_gpu_state(force: bool = False) -> tuple[dict, bool]:
+        sampled = _annotate_gpu_states(_collect_gpus())
+        signature = _gpu_signature(sampled)
+        changed = False
+        with gpu_state_lock:
+            current_signature = str(gpu_state.get("signature") or "")
+            raw_version = gpu_state.get("version", 0)
+            version = int(raw_version) if isinstance(raw_version, (int, float, str)) else 0
+            if force or signature != current_signature:
+                changed = True
+                version = version + 1
+                gpu_state["version"] = version
+                gpu_state["signature"] = signature
+                gpu_state["gpus"] = sampled
+            gpu_state["timestamp"] = isoformat_utc8(now_utc8())
+            raw_gpus = gpu_state.get("gpus")
+            current_gpus = raw_gpus if isinstance(raw_gpus, list) else []
+            payload = {
+                "gpus": list(current_gpus),
+                "gpu_state_version": version,
+                "gpu_state_timestamp": str(gpu_state.get("timestamp") or isoformat_utc8(now_utc8())),
+                "gpu_state_signature": str(gpu_state.get("signature") or ""),
+            }
+        return payload, changed
+
+    def register_worker() -> None:
+        snapshot, _ = _refresh_gpu_state(force=True)
+        master.register(
+            worker_id=worker_id,
+            hostname=hostname,
+            ip=ip,
+            max_concurrency=settings.worker.WORKER_MAX_CONCURRENCY,
+            gpus=snapshot["gpus"] if isinstance(snapshot.get("gpus"), list) else [],
+        )
+
+    register_worker()
+
+    stop = threading.Event()
+    last_state_signature = ""
+
+    def _resolve_worker_status(pinned_bytes: int, pinned_ratio: float, cache_full: bool) -> str:
+        ratio_hit = pinned_ratio >= float(settings.api.CACHE_PINNED_ALERT_RATIO)
+        bytes_threshold = int(settings.api.CACHE_PINNED_ALERT_BYTES)
+        bytes_hit = bytes_threshold > 0 and pinned_bytes >= bytes_threshold
+        return "cache_blocked" if bool(cache_full or ratio_hit or bytes_hit) else "online"
+
+    def _build_state_payload() -> dict:
+        model_cache_items, pinned_bytes, pinned_ratio, cache_full = model_cache_runtime.heartbeat_payload()
+        snapshot, _ = _refresh_gpu_state(force=False)
+        gpus = snapshot["gpus"] if isinstance(snapshot.get("gpus"), list) else []
+        comfyui_running, comfy_queue_task_count = comfy.get_queue_task_counts()
+        enriched_gpus = []
+        for gpu in gpus:
+            if isinstance(gpu, dict):
+                next_gpu = dict(gpu)
+                next_gpu["comfyui_running"] = bool(comfyui_running)
+                next_gpu["comfy_queue_task_count"] = int(comfy_queue_task_count)
+                enriched_gpus.append(next_gpu)
+        status = _resolve_worker_status(
+            pinned_bytes=int(pinned_bytes),
+            pinned_ratio=float(pinned_ratio),
+            cache_full=bool(cache_full),
+        )
+        return {
+            "worker_id": worker_id,
+            "status": status,
+            "gpus": enriched_gpus,
+            "model_cache_items": model_cache_items,
+            "pinned_bytes": int(pinned_bytes),
+            "pinned_ratio": float(pinned_ratio),
+            "cache_full": bool(cache_full),
+            "gpu_state_version": int(snapshot.get("gpu_state_version", 0) or 0),
+            "gpu_state_timestamp": str(snapshot.get("gpu_state_timestamp") or ""),
+            "gpu_state_signature": str(snapshot.get("gpu_state_signature") or ""),
+        }
+
+    def _push_gpu_state_if_due(state_payload: dict, *, force: bool = False) -> None:
+        now_ts = time.time()
+        debounce_ms = max(0, int(settings.worker.GPU_STATE_PUSH_DEBOUNCE_MS))
+        with gpu_state_lock:
+            raw_last_push_ts = gpu_state.get("last_push_ts", 0.0)
+            last_push_ts = float(raw_last_push_ts) if isinstance(raw_last_push_ts, (int, float, str)) else 0.0
+            if not force and debounce_ms > 0 and (now_ts - last_push_ts) * 1000 < debounce_ms:
+                return
+            gpu_state["last_push_ts"] = now_ts
+        push_data = _call_with_worker_reregister(
+            lambda: master.push_gpu_state(
+                worker_id=state_payload["worker_id"],
+                status=state_payload["status"],
+                gpus=state_payload["gpus"],
+                model_cache_items=state_payload["model_cache_items"],
+                pinned_bytes=state_payload["pinned_bytes"],
+                pinned_ratio=state_payload["pinned_ratio"],
+                cache_full=state_payload["cache_full"],
+                gpu_state_version=state_payload["gpu_state_version"],
+                gpu_state_timestamp=state_payload["gpu_state_timestamp"],
+                gpu_state_signature=state_payload["gpu_state_signature"],
+            ),
+            register_worker,
+        )
+        if isinstance(push_data, dict):
+            _handle_dispatch(push_data.get("dispatch"))
+
+    def _start_task_from_dispatch(task: dict | None) -> bool:
+        if not isinstance(task, dict):
+            return False
+        task_id = str(task.get("task_id", "")).strip()
+        workflow_json = task.get("workflow_json")
+        webapp_id = task.get("webapp_id")
+        webapp_node_info = task.get("webapp_node_info") or []
+        input_files = task.get("input_files") or []
+        if not task_id or not isinstance(workflow_json, dict):
+            return False
+        thread = threading.Thread(
+            target=_execute_one_task,
+            kwargs={
+                "master": master,
+                "comfy": comfy,
+                "worker_id": worker_id,
+                "task_id": task_id,
+                "workflow_json": workflow_json,
+                "webapp_id": str(webapp_id).strip() if webapp_id else None,
+                "webapp_node_info": webapp_node_info if isinstance(webapp_node_info, list) else [],
+                "input_files": input_files,
+                "comfy_api_key": settings.worker.COMFY_WEBAPP_API_KEY,
+                "input_delivery_mode": settings.worker.INPUT_DELIVERY_MODE,
+                "model_cache_runtime": model_cache_runtime,
+                "webapp_bindings": webapp_bindings,
+            },
+            daemon=True,
+        )
+        thread.start()
+        return True
+
+    def _handle_recover_tasks(recover_tasks: list[dict] | None) -> None:
+        if not isinstance(recover_tasks, list) or not recover_tasks:
+            return
+        for item in recover_tasks:
+            if not isinstance(item, dict):
+                continue
+            task_id = item.get("task_id")
+            remote_task_id = item.get("remote_task_id")
+            if not task_id or not remote_task_id:
+                continue
+            try:
+                remote = comfy.get_task(task_id=str(remote_task_id))
+                if remote is None:
+                    master.report(
+                        worker_id=worker_id,
+                        task_id=str(task_id),
+                        status="failed",
+                        error_code="TASK_NOT_FOUND_IN_COMFYUI",
+                        error_message=f"remote_task_id={remote_task_id} not found in comfyui",
+                    )
+                    continue
+                remote_status = str(remote.get("status", "")).lower()
+                if remote_status == "completed":
+                    output_files = remote.get("outputFiles") or []
+                    outputs: list[dict] = []
+                    for out in output_files:
+                        if not isinstance(out, dict):
+                            continue
+                        filename = str(out.get("savedFilename") or out.get("filename") or "").strip()
+                        if not filename:
+                            continue
+                        outputs.append({
+                            "filename": filename,
+                            "url": f"/api/v1/task/{task_id}/output/{filename}",
+                        })
+                    master.report(
+                        worker_id=worker_id,
+                        task_id=str(task_id),
+                        status="completed",
+                        progress=100,
+                        outputs=outputs,
+                    )
+                elif remote_status in {"cancelled", "cancelling"}:
+                    master.report(worker_id=worker_id, task_id=str(task_id), status="cancelled", progress=0)
+                elif remote_status == "failed":
+                    master.report(
+                        worker_id=worker_id,
+                        task_id=str(task_id),
+                        status="failed",
+                        error_code="COMFYUI_TASK_FAILED",
+                        error_message=remote.get("error") or "comfyui task failed",
+                    )
+                else:
+                    master.report(
+                        worker_id=worker_id,
+                        task_id=str(task_id),
+                        status="failed",
+                        error_code="TASK_RECOVERY_UNKNOWN_STATUS",
+                        error_message=f"remote_task_id={remote_task_id} status={remote_status}",
+                    )
+            except Exception as e:
+                logger.exception("recover_task_failed", extra={"task_id": task_id, "remote_task_id": remote_task_id})
+
+    def _handle_dispatch(dispatch: dict | None) -> None:
+        if not isinstance(dispatch, dict):
+            return
+        recover_tasks = dispatch.get("recover_tasks")
+        _handle_recover_tasks(recover_tasks)
+        if str(dispatch.get("code", "")) != "OK":
+            return
+        task_items = dispatch.get("tasks")
+        if not isinstance(task_items, list) or not task_items:
+            maybe_single = dispatch.get("task")
+            task_items = [maybe_single] if isinstance(maybe_single, dict) else []
+        if not task_items:
+            return
+        ack_items: list[dict] = []
+        base_ms = max(10, int(settings.worker.DISPATCH_START_RETRY_BASE_MS))
+        max_retry = max(1, int(settings.worker.DISPATCH_START_MAX_RETRY))
+        for task_item in task_items:
+            task_id = str((task_item or {}).get("task_id", "")).strip()
+            if not task_id:
+                continue
+            started = False
+            last_reason = ""
+            for attempt in range(1, max_retry + 1):
+                started = _start_task_from_dispatch(task_item if isinstance(task_item, dict) else None)
+                if started:
+                    break
+                last_reason = f"start_failed_attempt_{attempt}"
+                if attempt < max_retry:
+                    delay_sec = (base_ms * (2 ** (attempt - 1))) / 1000.0
+                    stop.wait(delay_sec)
+            ack_items.append(
+                {
+                    "task_id": int(task_id),
+                    "accepted": bool(started),
+                    "eta_sec": 1 if started else None,
+                    "reason": None if started else (last_reason or "start_failed"),
+                }
+            )
+        if not ack_items:
+            return
+        _call_with_worker_reregister(
+            lambda: master.ack_dispatch(worker_id=worker_id, items=ack_items),
+            register_worker,
+        )
+
+    def _handle_cancel_tasks(cancel_tasks: list[dict] | None) -> None:
+        if not isinstance(cancel_tasks, list) or not cancel_tasks:
+            return
+        for item in cancel_tasks:
+            task_id = str((item or {}).get("task_id", "")).strip()
+            remote_task_id = str((item or {}).get("remote_task_id", "")).strip()
+            if not task_id:
+                continue
+            if remote_task_id:
+                try:
+                    comfy.cancel_task(task_id=remote_task_id)
+                    logger.info(
+                        "cancel_task_sent",
+                        extra={"event": "cancel_task_sent", "task_id": task_id, "remote_task_id": remote_task_id},
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "cancel_task_failed",
+                        extra={"event": "cancel_task_failed", "task_id": task_id, "remote_task_id": remote_task_id, "error": str(e)},
+                    )
+            master.report(worker_id=worker_id, task_id=task_id, status="cancelled", progress=0)
+
+    def loop_heartbeat() -> None:
+        nonlocal last_state_signature
+        interval = max(2, int(settings.api.WORKER_HEARTBEAT_INTERVAL_SEC))
+        while not stop.is_set():
+            try:
+                state_payload = _build_state_payload()
+                heartbeat_data = _call_with_worker_reregister(
+                    lambda: master.heartbeat(
+                        worker_id=state_payload["worker_id"],
+                        status=state_payload["status"],
+                        gpus=state_payload["gpus"],
+                        model_cache_items=state_payload["model_cache_items"],
+                        pinned_bytes=state_payload["pinned_bytes"],
+                        pinned_ratio=state_payload["pinned_ratio"],
+                        cache_full=state_payload["cache_full"],
+                        gpu_state_version=state_payload["gpu_state_version"],
+                        gpu_state_timestamp=state_payload["gpu_state_timestamp"],
+                        gpu_state_signature=state_payload["gpu_state_signature"],
+                    ),
+                    register_worker,
+                )
+                dispatch = heartbeat_data.get("dispatch") if isinstance(heartbeat_data, dict) else None
+                _handle_dispatch(dispatch if isinstance(dispatch, dict) else None)
+                cancel_tasks = heartbeat_data.get("cancel_tasks") if isinstance(heartbeat_data, dict) else None
+                _handle_cancel_tasks(cancel_tasks)
+                state_signature = json.dumps(
+                    state_payload,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                if state_signature != last_state_signature:
+                    report_data = _call_with_worker_reregister(
+                        lambda: master.report_state(
+                            worker_id=state_payload["worker_id"],
+                            status=state_payload["status"],
+                            gpus=state_payload["gpus"],
+                            model_cache_items=state_payload["model_cache_items"],
+                            pinned_bytes=state_payload["pinned_bytes"],
+                            pinned_ratio=state_payload["pinned_ratio"],
+                            cache_full=state_payload["cache_full"],
+                            gpu_state_version=state_payload["gpu_state_version"],
+                            gpu_state_timestamp=state_payload["gpu_state_timestamp"],
+                            gpu_state_signature=state_payload["gpu_state_signature"],
+                        ),
+                        register_worker,
+                    )
+                    if isinstance(report_data, dict):
+                        _handle_dispatch(report_data.get("dispatch"))
+                    last_state_signature = state_signature
+            except Exception:
+                pass
+            stop.wait(interval)
+
+    def loop_gpu_state_monitor() -> None:
+        interval = max(1, int(settings.worker.GPU_STATE_MONITOR_INTERVAL_SEC))
+        verify_interval = max(2, int(settings.worker.GPU_STATE_VERIFY_INTERVAL_SEC))
+        while not stop.is_set():
+            try:
+                _, changed = _refresh_gpu_state(force=False)
+                if changed:
+                    payload = _build_state_payload()
+                    _push_gpu_state_if_due(payload, force=False)
+                now_ts = time.time()
+                should_verify = False
+                with gpu_state_lock:
+                    raw_last_verify_ts = gpu_state.get("last_verify_ts", 0.0)
+                    last_verify_ts = (
+                        float(raw_last_verify_ts) if isinstance(raw_last_verify_ts, (int, float, str)) else 0.0
+                    )
+                    if now_ts - last_verify_ts >= verify_interval:
+                        gpu_state["last_verify_ts"] = now_ts
+                        should_verify = True
+                if should_verify:
+                    sampled = _annotate_gpu_states(_collect_gpus())
+                    sampled_signature = _gpu_signature(sampled)
+                    with gpu_state_lock:
+                        cached_signature = str(gpu_state.get("signature") or "")
+                    if sampled_signature != cached_signature:
+                        with gpu_state_lock:
+                            raw_mismatch_total = gpu_state.get("mismatch_total", 0)
+                            mismatch_total = (
+                                int(raw_mismatch_total) if isinstance(raw_mismatch_total, (int, float, str)) else 0
+                            )
+                            raw_version = gpu_state.get("version", 0)
+                            version = int(raw_version) if isinstance(raw_version, (int, float, str)) else 0
+                            gpu_state["mismatch_total"] = mismatch_total + 1
+                            gpu_state["version"] = version + 1
+                            gpu_state["timestamp"] = isoformat_utc8(now_utc8())
+                            gpu_state["signature"] = sampled_signature
+                            gpu_state["gpus"] = sampled
+                        payload = _build_state_payload()
+                        _push_gpu_state_if_due(payload, force=True)
+            except Exception:
+                pass
+            stop.wait(interval)
+
+    def loop_preheat() -> None:
+        interval = max(5, int(settings.api.WORKER_HEARTBEAT_INTERVAL_SEC))
+        while not stop.is_set():
+            try:
+                plans = pull_preheat_plans(worker_id=worker_id, limit=max(1, settings.worker.WORKER_MAX_CONCURRENCY))
+                for plan in plans:
+                    if stop.is_set():
+                        break
+                    detail: str | None = None
+                    success = True
+                    task_key = f"preheat:{plan.plan_id}"
+                    acquired: list[str] = []
+                    try:
+                        acquired = model_cache_runtime.prepare_for_task(
+                            task_id=task_key,
+                            workflow_json={"required_models": [plan.model_key]},
+                        )
+                        model_cache_runtime.evict_if_needed()
+                    except Exception as exc:
+                        success = False
+                        detail = str(exc)
+                    finally:
+                        try:
+                            model_cache_runtime.release_after_task(task_id=task_key, model_keys=acquired)
+                            model_cache_runtime.evict_if_needed()
+                        except Exception:
+                            pass
+                    report_preheat_result(plan_id=plan.plan_id, success=success, detail=detail)
+            except Exception:
+                pass
+            stop.wait(interval)
+
+    threading.Thread(target=loop_heartbeat, daemon=True).start()
+    threading.Thread(target=loop_gpu_state_monitor, daemon=True).start()
+    threading.Thread(target=loop_preheat, daemon=True).start()
+
+    while True:
+        time.sleep(3600)

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Master API 测试页</title>
+    <style>
+      body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; margin: 16px; }
+      h1 { font-size: 18px; margin: 0 0 12px; }
+      .row { display: flex; gap: 12px; flex-wrap: wrap; }
+      .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; min-width: 320px; flex: 1; }
+      label { display: block; font-size: 12px; color: #333; margin-top: 8px; }
+      input, textarea, select {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px;
+        border: 1px solid #ccc;
+        border-radius: 6px;
+      }
+      textarea {
+        min-height: 120px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      }
+      button { padding: 8px 10px; border: 1px solid #333; background: #fff; border-radius: 6px; cursor: pointer; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      pre { background: #0b1020; color: #d6e1ff; padding: 12px; border-radius: 8px; overflow: auto; max-height: 360px; }
+      .hint { font-size: 12px; color: #666; margin-top: 6px; }
+    </style>
+  </head>
+  <body>
+    <h1>Master API 测试页（阶段 B/C）</h1>
+    <div class="row">
+      <div class="card">
+        <h2 style="margin:0 0 8px;font-size:14px;">配置</h2>
+        <label>Worker Token（用于 /internal/v1/worker/*）</label>
+        <input id="workerToken" placeholder="x-worker-token" />
+        <div class="hint">提示：若服务未配置 WORKER_TOKEN，可留空。</div>
+        <label>输出</label>
+        <pre id="out">准备就绪</pre>
+      </div>
+      <div class="card">
+        <h2 style="margin:0 0 8px;font-size:14px;">任务：提交 / 查询</h2>
+        <label>client_request_id（可空）</label>
+        <input id="clientRequestId" value="req-demo-1" />
+        <label>priority</label>
+        <input id="priority" type="number" value="10" />
+        <label>workflow_json</label>
+        <textarea id="workflowJson">{ "nodes": [ { "id": 1 } ] }</textarea>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button onclick="submitTask()">提交任务</button>
+          <button onclick="listTasks()">列出任务</button>
+        </div>
+        <label style="margin-top:10px;">task_id</label>
+        <input id="taskId" placeholder="例如：1" />
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button onclick="getTask()">查询任务</button>
+          <button onclick="cancelTask()">取消任务</button>
+          <button onclick="getOutputs()">输出列表</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2 style="margin:0 0 8px;font-size:14px;">Worker：注册 / 拉取 / 上报</h2>
+        <label>worker_id</label>
+        <input id="workerId" value="worker-demo-1" />
+        <label>hostname</label>
+        <input id="hostname" value="host-demo-1" />
+        <label>ip</label>
+        <input id="ip" value="127.0.0.1" />
+        <label>max_concurrency</label>
+        <input id="maxConcurrency" type="number" value="1" />
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button onclick="registerWorker()">注册</button>
+          <button onclick="pollWorker()">Poll（拉取任务）</button>
+          <button onclick="heartbeat()">Heartbeat</button>
+        </div>
+        <label style="margin-top:10px;">上报：status</label>
+        <select id="reportStatus">
+          <option value="running">running</option>
+          <option value="completed">completed</option>
+          <option value="failed">failed</option>
+          <option value="cancelling">cancelling</option>
+          <option value="cancelled">cancelled</option>
+        </select>
+        <label>progress（可空）</label>
+        <input id="reportProgress" type="number" value="10" />
+        <label>error_code / error_message（可空）</label>
+        <input id="reportErrorCode" placeholder="例如：TASK_TIMEOUT" />
+        <input id="reportErrorMessage" placeholder="例如：timeout" />
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button onclick="reportTask()">Report</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const out = document.getElementById("out");
+      const workerTokenInput = document.getElementById("workerToken");
+      workerTokenInput.value = localStorage.getItem("workerToken") || "";
+      workerTokenInput.addEventListener("input", () => localStorage.setItem("workerToken", workerTokenInput.value));
+
+      function pretty(obj) {
+        return JSON.stringify(obj, null, 2);
+      }
+
+      async function requestJson(method, path, body, extraHeaders) {
+        const headers = { "Content-Type": "application/json", ...(extraHeaders || {}) };
+        const init = { method, headers };
+        if (body !== undefined && body !== null) {
+          init.body = JSON.stringify(body);
+        }
+        const res = await fetch(path, init);
+        const text = await res.text();
+        let parsed = null;
+        try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
+        return { status: res.status, ok: res.ok, data: parsed };
+      }
+
+      function workerHeaders() {
+        const token = workerTokenInput.value || "";
+        return token ? { "x-worker-token": token } : {};
+      }
+
+      function setOut(title, payload) {
+        out.textContent = title + "\\n\\n" + pretty(payload);
+      }
+
+      async function submitTask() {
+        const client_request_id = document.getElementById("clientRequestId").value || null;
+        const priority = Number(document.getElementById("priority").value || 0);
+        const workflowText = document.getElementById("workflowJson").value || "{}";
+        let workflow_json = {};
+        try {
+          workflow_json = JSON.parse(workflowText);
+        } catch (e) {
+          setOut("workflow_json 解析失败", { error: String(e) });
+          return;
+        }
+        const payload = { client_request_id, priority, workflow_json };
+        const r = await requestJson("POST", "/api/v1/task", payload);
+        setOut("POST /api/v1/task", r);
+        const taskId = r?.data?.data?.task_id;
+        if (taskId) document.getElementById("taskId").value = taskId;
+      }
+
+      async function listTasks() {
+        const r = await requestJson("GET", "/api/v1/tasks?page=1&page_size=20", null);
+        setOut("GET /api/v1/tasks", r);
+      }
+
+      async function getTask() {
+        const id = document.getElementById("taskId").value;
+        if (!id) return setOut("缺少 task_id", {});
+        const r = await requestJson("GET", "/api/v1/task/" + encodeURIComponent(id), null);
+        setOut("GET /api/v1/task/" + id, r);
+      }
+
+      async function cancelTask() {
+        const id = document.getElementById("taskId").value;
+        if (!id) return setOut("缺少 task_id", {});
+        const r = await requestJson("POST", "/api/v1/task/" + encodeURIComponent(id) + "/cancel", {});
+        setOut("POST /api/v1/task/" + id + "/cancel", r);
+      }
+
+      async function getOutputs() {
+        const id = document.getElementById("taskId").value;
+        if (!id) return setOut("缺少 task_id", {});
+        const r = await requestJson("GET", "/api/v1/task/" + encodeURIComponent(id) + "/outputs", null);
+        setOut("GET /api/v1/task/" + id + "/outputs", r);
+      }
+
+      async function registerWorker() {
+        const payload = {
+          worker_id: document.getElementById("workerId").value,
+          hostname: document.getElementById("hostname").value,
+          ip: document.getElementById("ip").value,
+          max_concurrency: Number(document.getElementById("maxConcurrency").value || 1),
+          gpus: [],
+        };
+        const r = await requestJson("POST", "/internal/v1/worker/register", payload, workerHeaders());
+        setOut("POST /internal/v1/worker/register", r);
+      }
+
+      async function pollWorker() {
+        const payload = { worker_id: document.getElementById("workerId").value };
+        const r = await requestJson("POST", "/internal/v1/worker/poll", payload, workerHeaders());
+        setOut("POST /internal/v1/worker/poll", r);
+        const taskId = r?.data?.data?.task?.task_id;
+        if (taskId) document.getElementById("taskId").value = taskId;
+      }
+
+      async function heartbeat() {
+        const payload = { worker_id: document.getElementById("workerId").value };
+        const r = await requestJson("POST", "/internal/v1/worker/heartbeat", payload, workerHeaders());
+        setOut("POST /internal/v1/worker/heartbeat", r);
+      }
+
+      async function reportTask() {
+        const worker_id = document.getElementById("workerId").value;
+        const task_id = document.getElementById("taskId").value;
+        if (!task_id) return setOut("缺少 task_id", {});
+        const status = document.getElementById("reportStatus").value;
+        const progressRaw = document.getElementById("reportProgress").value;
+        const progress = progressRaw === "" ? null : Number(progressRaw);
+        const error_code = document.getElementById("reportErrorCode").value || null;
+        const error_message = document.getElementById("reportErrorMessage").value || null;
+        const payload = {
+          worker_id,
+          status,
+          progress,
+          error_code,
+          error_message,
+          outputs: null,
+          node_errors: null,
+        };
+        const r = await requestJson(
+          "POST",
+          "/internal/v1/worker/task/" + encodeURIComponent(task_id) + "/report",
+          payload,
+          workerHeaders(),
+        );
+        setOut("POST /internal/v1/worker/task/" + task_id + "/report", r);
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>运行 WebApp</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            min-height: 100vh;
+            color: #e0e0e0;
+        }
+        .container { max-width: 800px; margin: 0 auto; padding: 20px; }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            backdrop-filter: blur(10px);
+        }
+        .header h1 { font-size: 24px; font-weight: 600; color: #fff; }
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.1);
+            color: #e0e0e0;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        .btn-secondary:hover { background: rgba(255, 255, 255, 0.15); }
+        .btn-success {
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+            color: white;
+        }
+        .form-card {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 16px;
+            padding: 30px;
+            margin-bottom: 20px;
+        }
+        .webapp-info {
+            margin-bottom: 24px;
+            padding-bottom: 20px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .webapp-title { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
+        .webapp-description { color: #a0a0a0; line-height: 1.6; }
+        .form-group { margin-bottom: 24px; }
+        .form-group label {
+            display: block;
+            font-size: 14px;
+            font-weight: 500;
+            margin-bottom: 8px;
+            color: #a0a0a0;
+        }
+        .form-control {
+            width: 100%;
+            padding: 12px 16px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: #fff;
+            font-size: 14px;
+            transition: all 0.3s ease;
+        }
+        .form-control:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.2);
+        }
+        textarea.form-control {
+            min-height: 100px;
+            resize: vertical;
+        }
+        .field-item {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        .field-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+        .field-name { font-weight: 500; }
+        .field-type {
+            padding: 2px 8px;
+            background: rgba(102, 126, 234, 0.3);
+            border-radius: 4px;
+            font-size: 12px;
+            color: #a0a0ff;
+        }
+        .field-description { font-size: 13px; color: #808080; margin-bottom: 12px; }
+        .actions {
+            display: flex;
+            gap: 12px;
+            justify-content: flex-end;
+            margin-top: 24px;
+        }
+        .toast {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 1000;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+        .toast.show { opacity: 1; }
+        .toast.success { background: #4caf50; color: white; }
+        .toast.error { background: #f44336; color: white; }
+        .loading {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 40px;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(255, 255, 255, 0.1);
+            border-top-color: #667eea;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .file-upload {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            align-items: center;
+        }
+        .file-upload .form-control {
+            flex: 1 1 280px;
+        }
+        .file-upload input[type="file"] {
+            display: none;
+        }
+        .file-upload-btn {
+            padding: 8px 16px;
+            background: rgba(102, 126, 234, 0.2);
+            border: 1px solid rgba(102, 126, 234, 0.4);
+            border-radius: 6px;
+            color: #a0a0ff;
+            cursor: pointer;
+            font-size: 13px;
+        }
+        .file-upload-btn:hover {
+            background: rgba(102, 126, 234, 0.3);
+        }
+        .file-upload-status {
+            width: 100%;
+            font-size: 12px;
+            color: #9fb1ff;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>运行 WebApp</h1>
+            <div style="display: flex; gap: 12px;">
+                <a href="/api/v1/webapp/manage-page" class="btn btn-secondary">返回列表</a>
+            </div>
+        </div>
+        
+        <div id="loading" class="loading"><div class="spinner"></div></div>
+        
+        <div id="content" style="display: none;">
+            <div class="form-card">
+                <div class="webapp-info">
+                    <div class="webapp-title" id="webapp-title"></div>
+                    <div class="webapp-description" id="webapp-description"></div>
+                </div>
+                
+                <div id="fields-container"></div>
+                
+                <div class="actions">
+                    <button class="btn btn-success" onclick="executeWebApp()">执行</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div id="toast" class="toast"></div>
+    
+    <script>
+        const params = new URLSearchParams(window.location.search);
+        const webappId = params.get('webapp_id');
+        let webapp = null;
+        let fieldValues = {};
+        let uploadedFiles = {};
+        const authMode = "__AUTH_MODE__";
+
+        function getAuthHeaders() {
+            return { 'Content-Type': 'application/json' };
+        }
+
+        function showToast(message, type = 'success') {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.className = `toast ${type} show`;
+            setTimeout(() => toast.classList.remove('show'), 3000);
+        }
+
+        function getSelectedFields() {
+            return (webapp?.nodeInfoList || []).filter(field => field.selected !== false);
+        }
+
+        async function loadWebApp() {
+            try {
+                const res = await fetch(`/api/v1/webapp/${encodeURIComponent(webappId)}?scope=published`, {
+                    headers: getAuthHeaders()
+                });
+                
+                if (res.status === 401) {
+                    if (authMode === 'sso') {
+                        location.href = `/api/v1/auth/sso/login?redirect_path=${encodeURIComponent(location.pathname + location.search)}`;
+                    } else {
+                        location.href = '/api/v1/webapp/login-page';
+                    }
+                    return;
+                }
+                
+                const result = await res.json();
+                if (result.code === 'OK') {
+                    webapp = result.data;
+                    renderWebApp();
+                } else {
+                    showToast('加载失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('加载失败: ' + e.message, 'error');
+            }
+        }
+
+        function renderWebApp() {
+            document.getElementById('loading').style.display = 'none';
+            document.getElementById('content').style.display = 'block';
+            
+            document.getElementById('webapp-title').textContent = webapp.name || webapp.webapp_id;
+            document.getElementById('webapp-description').textContent = webapp.description || '暂无描述';
+            
+            const container = document.getElementById('fields-container');
+            const fields = getSelectedFields();
+            
+            if (fields.length === 0) {
+                container.innerHTML = '<div style="text-align: center; color: #808080; padding: 20px;">无可编辑参数</div>';
+                return;
+            }
+            
+            fieldValues = {};
+            uploadedFiles = {};
+            container.innerHTML = fields.map((field, index) => {
+                fieldValues[index] = field.fieldValue ?? '';
+                
+                let inputHtml = '';
+                const fieldId = `field-${index}`;
+                const uploadId = `upload-${index}`;
+                const statusId = `upload-status-${index}`;
+                const uploadStatus = field.fieldValue ? `当前文件：${field.fieldValue}` : '未选择图片';
+                
+                if (field.fieldType === 'IMAGE') {
+                    inputHtml = `
+                        <div class="file-upload">
+                            <input type="text" id="${fieldId}" class="form-control" value="${field.fieldValue || ''}" 
+                                placeholder="请选择或上传图片" readonly>
+                            <label class="file-upload-btn" for="${uploadId}">
+                                上传图片
+                            </label>
+                            <input id="${uploadId}" type="file" accept="image/*" onchange="handleImageUpload(event, ${index}, '${fieldId}', '${statusId}')">
+                            <div id="${statusId}" class="file-upload-status">${uploadStatus}</div>
+                        </div>
+                    `;
+                } else if (field.fieldType === 'BOOLEAN') {
+                    inputHtml = `
+                        <select id="${fieldId}" class="form-control" onchange="updateFieldValue(${index}, this.value)">
+                            <option value="true" ${field.fieldValue === true || field.fieldValue === 'true' ? 'selected' : ''}>true</option>
+                            <option value="false" ${field.fieldValue === false || field.fieldValue === 'false' ? 'selected' : ''}>false</option>
+                        </select>
+                    `;
+                } else if (field.fieldType === 'INT') {
+                    inputHtml = `<input type="number" id="${fieldId}" class="form-control" value="${field.fieldValue || 0}" 
+                        onchange="updateFieldValue(${index}, parseInt(this.value))">`;
+                } else if (field.fieldType === 'FLOAT') {
+                    inputHtml = `<input type="number" step="0.01" id="${fieldId}" class="form-control" value="${field.fieldValue || 0}" 
+                        onchange="updateFieldValue(${index}, parseFloat(this.value))">`;
+                } else {
+                    inputHtml = `<input type="text" id="${fieldId}" class="form-control" value="${field.fieldValue || ''}" 
+                        onchange="updateFieldValue(${index}, this.value)">`;
+                }
+                
+                return `
+                    <div class="field-item">
+                        <div class="field-header">
+                            <span class="field-name">${field.displayName || field.fieldName}</span>
+                            <span class="field-type">${field.fieldType}</span>
+                        </div>
+                        ${field.description ? `<div class="field-description">${field.description}</div>` : ''}
+                        ${inputHtml}
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function updateFieldValue(index, value) {
+            fieldValues[index] = value;
+        }
+
+        async function handleImageUpload(event, index, fieldId, statusId) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            const formData = new FormData();
+            formData.append('file', file);
+            const status = document.getElementById(statusId);
+            if (status) {
+                status.textContent = `正在上传：${file.name}`;
+            }
+            
+            try {
+                const res = await fetch('/api/v1/resource/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                const result = await res.json();
+                
+                if (res.ok && result.code === 'OK' && result.data?.fileName) {
+                    document.getElementById(fieldId).value = result.data.fileName;
+                    fieldValues[index] = result.data.fileName;
+                    uploadedFiles[index] = {
+                        fileName: result.data.fileName,
+                        originalFilename: file.name
+                    };
+                    if (status) {
+                        status.textContent = `已上传：${file.name}`;
+                    }
+                    showToast('上传成功', 'success');
+                } else {
+                    if (status) {
+                        status.textContent = `上传失败：${file.name}`;
+                    }
+                    showToast('上传失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                if (status) {
+                    status.textContent = `上传失败：${file.name}`;
+                }
+                showToast('上传失败: ' + e.message, 'error');
+            } finally {
+                event.target.value = '';
+            }
+        }
+
+        async function executeWebApp() {
+            const nodeInfoList = getSelectedFields().map((field, index) => {
+                const uploaded = uploadedFiles[index];
+                return {
+                    ...field,
+                    fieldValue: fieldValues[index],
+                    originalFilename: uploaded?.originalFilename || field.originalFilename || null
+                };
+            });
+            
+            try {
+                const res = await fetch(`/api/v1/webapp/${encodeURIComponent(webappId)}/task`, {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({
+                        nodeInfoList: nodeInfoList
+                    })
+                });
+                const result = await res.json();
+                
+                if (result.code === 'OK') {
+                    showToast('任务已提交', 'success');
+                    setTimeout(() => {
+                        location.href = `/api/v1/webapp/manage-page?panel=tasks`;
+                    }, 1000);
+                } else {
+                    showToast('提交失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('提交失败: ' + e.message, 'error');
+            }
+        }
+
+        async function bootstrap() {
+            await loadWebApp();
+        }
+
+        bootstrap();
+    </script>
+</body>
+</html>

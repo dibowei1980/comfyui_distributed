@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: postgres:16
+    env_file:
+      - ./env/postgres.env.example
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  master-api:
+    image: python:3.11-slim
+    working_dir: /workspace
+    volumes:
+      - ../:/workspace
+      - ../data/comfyui:/data/comfyui
+    env_file:
+      - ./env/master.env.example
+      - ./env/postgres.env.example
+    command: >
+      sh -c "pip install -e . &&
+      uvicorn master.app.main:app --host 0.0.0.0 --port 8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz').read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    image: python:3.11-slim
+    working_dir: /workspace
+    volumes:
+      - ../:/workspace
+      - ../data/comfyui:/data/comfyui
+      - ../data/model-cache:/var/lib/comfy-model-cache
+    env_file:
+      - ./env/worker.env.example
+      - ./env/postgres.env.example
+      - ./env/master.env.example
+    command: >
+      sh -c "pip install -e . &&
+      python -m worker.main"
+    depends_on:
+      master-api:
+        condition: service_healthy
+
+volumes:
+  pgdata:

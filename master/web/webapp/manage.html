@@ -1,0 +1,3037 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebApp 管理</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            min-height: 100vh;
+            color: #e0e0e0;
+        }
+        .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            backdrop-filter: blur(10px);
+        }
+        .header h1 { font-size: 24px; font-weight: 600; color: #fff; }
+        .header-actions { display: flex; gap: 12px; align-items: center; }
+        .user-menu {
+            position: relative;
+        }
+        .user-menu summary {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 16px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            font-size: 14px;
+            white-space: nowrap;
+            cursor: pointer;
+            list-style: none;
+        }
+        .user-menu summary::-webkit-details-marker {
+            display: none;
+        }
+        .user-menu summary::after {
+            content: '▾';
+            font-size: 12px;
+            color: #a0a0a0;
+        }
+        .user-menu[open] summary::after {
+            content: '▴';
+        }
+        .user-menu-panel {
+            position: absolute;
+            top: calc(100% + 8px);
+            right: 0;
+            min-width: 180px;
+            padding: 8px;
+            background: #1e1e2e;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 12px;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            z-index: 20;
+        }
+        .user-menu-role {
+            padding: 8px 10px;
+            color: #808080;
+            font-size: 12px;
+        }
+        .user-menu-link {
+            padding: 8px 10px;
+            border-radius: 8px;
+            color: #e0e0e0;
+            text-decoration: none;
+            transition: all 0.2s ease;
+        }
+        .user-menu-link:hover {
+            background: rgba(255, 255, 255, 0.08);
+        }
+        .combo-menu {
+            position: relative;
+        }
+        .combo-menu > summary {
+            min-width: 118px;
+        }
+        .combo-menu-panel {
+            position: absolute;
+            top: calc(100% + 8px);
+            right: 0;
+            min-width: 140px;
+            padding: 8px;
+            background: #1e1e2e;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 12px;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            z-index: 20;
+        }
+        .combo-menu-button {
+            width: 100%;
+            text-align: left;
+            padding: 8px 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            background: rgba(255, 255, 255, 0.05);
+            color: #e0e0e0;
+            cursor: pointer;
+        }
+        .combo-menu-button:hover {
+            background: rgba(255, 255, 255, 0.12);
+        }
+        .combo-menu-button.active {
+            border-color: rgba(102, 126, 234, 0.8);
+            background: rgba(102, 126, 234, 0.28);
+            color: #fff;
+        }
+        .user-role {
+            color: #808080;
+        }
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.1);
+            color: #e0e0e0;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        .btn-secondary:hover { background: rgba(255, 255, 255, 0.2); }
+        .btn-success { background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%); color: white; }
+        .btn-danger { background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%); color: white; }
+        .btn-sm { padding: 6px 12px; font-size: 12px; }
+        .tabs { display: flex; gap: 10px; margin-bottom: 20px; }
+        .tab {
+            padding: 12px 24px;
+            background: rgba(255, 255, 255, 0.05);
+            border: none;
+            border-radius: 8px;
+            color: #a0a0a0;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+        .tab.active { background: rgba(102, 126, 234, 0.3); color: #fff; }
+        .tab:hover { background: rgba(255, 255, 255, 0.1); }
+        .webapp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 20px; }
+        .webapp-card {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            overflow: hidden;
+            transition: all 0.3s ease;
+        }
+        .webapp-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+        }
+        .webapp-cover {
+            height: 120px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+        .webapp-status {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        .status-draft { background: rgba(255, 193, 7, 0.9); color: #000; }
+        .status-published { background: rgba(76, 175, 80, 0.9); color: #fff; }
+        .webapp-content { padding: 20px; }
+        .webapp-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; color: #fff; }
+        .webapp-description { font-size: 14px; color: #a0a0a0; margin-bottom: 16px; line-height: 1.5; }
+        .webapp-meta {
+            display: flex;
+            gap: 16px;
+            font-size: 12px;
+            color: #808080;
+            margin-bottom: 16px;
+        }
+        .webapp-actions { display: flex; gap: 10px; }
+        .webapp-actions .btn { flex: 1; padding: 8px 12px; font-size: 13px; }
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.8);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            opacity: 0;
+            visibility: hidden;
+            transition: all 0.3s ease;
+        }
+        .modal-overlay.active { opacity: 1; visibility: visible; }
+        .modal {
+            background: #1e1e2e;
+            border-radius: 16px;
+            width: 90%;
+            max-width: 800px;
+            max-height: 90vh;
+            overflow: hidden;
+            transform: scale(0.9);
+            transition: all 0.3s ease;
+        }
+        .modal-overlay.active .modal { transform: scale(1); }
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px 24px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .modal-header h2 { font-size: 20px; font-weight: 600; }
+        .modal-close {
+            background: none;
+            border: none;
+            color: #a0a0a0;
+            font-size: 24px;
+            cursor: pointer;
+        }
+        .modal-body { padding: 24px; max-height: calc(90vh - 140px); overflow-y: auto; }
+        .form-group { margin-bottom: 20px; }
+        .form-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-size: 14px;
+            font-weight: 500;
+            color: #e0e0e0;
+        }
+        .form-control {
+            width: 100%;
+            padding: 12px 16px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: #e0e0e0;
+            font-size: 14px;
+            transition: all 0.3s ease;
+        }
+        .form-control:focus {
+            outline: none;
+            border-color: #667eea;
+            background: rgba(255, 255, 255, 0.08);
+        }
+        textarea.form-control { min-height: 100px; resize: vertical; }
+        .workflow-upload {
+            border: 2px dashed rgba(255, 255, 255, 0.2);
+            border-radius: 12px;
+            padding: 40px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+        .workflow-upload:hover {
+            border-color: #667eea;
+            background: rgba(102, 126, 234, 0.05);
+        }
+        .workflow-upload-icon { font-size: 48px; margin-bottom: 16px; }
+        .workflow-upload-text { color: #a0a0a0; }
+        .workflow-upload input { display: none; }
+        .empty-state { text-align: center; padding: 60px 20px; color: #808080; }
+        .empty-state-icon { font-size: 64px; margin-bottom: 20px; }
+        .loading { display: flex; align-items: center; justify-content: center; padding: 40px; }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(255, 255, 255, 0.1);
+            border-top-color: #667eea;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .toast {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            padding: 16px 24px;
+            background: #1e1e2e;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+            z-index: 2000;
+            transform: translateY(100px);
+            opacity: 0;
+            transition: all 0.3s ease;
+        }
+        .toast.show { transform: translateY(0); opacity: 1; }
+        .toast.success { border-left: 4px solid #4caf50; }
+        .toast.error { border-left: 4px solid #f44336; }
+        .search-box {
+            margin-bottom: 20px;
+            display: flex;
+            gap: 12px;
+            align-items: center;
+        }
+        .search-box input {
+            flex: 1;
+            padding: 12px 16px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: #e0e0e0;
+            font-size: 14px;
+        }
+        .search-box input:focus { outline: none; border-color: #667eea; }
+        .stats-bar {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .stat-card {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            padding: 16px;
+            text-align: center;
+        }
+        .stat-card .value { font-size: 28px; font-weight: 600; color: #fff; }
+        .stat-card .label { font-size: 12px; color: #a0a0a0; margin-top: 4px; }
+        .worker-monitor {
+            margin-bottom: 24px;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .panel-toggle.active {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #fff;
+            border-color: transparent;
+        }
+        [hidden] {
+            display: none !important;
+        }
+        .page-panel[hidden] {
+            display: none !important;
+        }
+        .task-panel-stats .stat-card.pending .value { color: #ff9800; }
+        .task-panel-stats .stat-card.running .value { color: #2196f3; }
+        .task-panel-stats .stat-card.completed .value { color: #4caf50; }
+        .task-panel-stats .stat-card.failed .value { color: #f44336; }
+        .task-panel-filters {
+            display: flex;
+            gap: 16px;
+            margin-bottom: 24px;
+            flex-wrap: wrap;
+        }
+        .task-panel-filter-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .task-panel-filter-group label {
+            font-size: 14px;
+            color: #a0a0a0;
+        }
+        .task-panel-filter-group select,
+        .task-panel-filter-group input {
+            padding: 8px 12px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 6px;
+            background: rgba(255, 255, 255, 0.1);
+            color: #e0e0e0;
+            font-size: 14px;
+        }
+        .task-panel-filter-group select:focus,
+        .task-panel-filter-group input:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        .task-panel-search-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .task-panel-retention-hint {
+            margin-bottom: 16px;
+            color: #a0a0a0;
+            font-size: 13px;
+        }
+        .task-batch-actions {
+            display: none;
+            gap: 8px;
+            margin-left: 16px;
+            padding-left: 16px;
+            border-left: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        .task-batch-actions.visible { display: flex; }
+        .task-checkbox {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+            accent-color: #667eea;
+        }
+        .task-item-row { display: flex; align-items: flex-start; gap: 12px; }
+        .task-item-content { flex: 1; }
+        .select-all-checkbox {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+            accent-color: #667eea;
+        }
+        .task-list-panel {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 16px;
+            overflow: hidden;
+        }
+        .task-item-card {
+            padding: 20px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            transition: background 0.2s;
+        }
+        .task-item-card:hover { background: rgba(255, 255, 255, 0.02); }
+        .task-item-card:last-child { border-bottom: none; }
+        .task-item-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 12px;
+        }
+        .task-item-name {
+            font-size: 16px;
+            font-weight: 500;
+            color: #fff;
+            margin-bottom: 4px;
+        }
+        .task-item-id {
+            font-size: 12px;
+            color: #808080;
+            font-family: monospace;
+        }
+        .task-status-badge {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        .task-status-pending { background: rgba(255, 152, 0, 0.2); color: #ff9800; }
+        .task-status-running { background: rgba(33, 150, 243, 0.2); color: #2196f3; }
+        .task-status-completed { background: rgba(76, 175, 80, 0.2); color: #4caf50; }
+        .task-status-failed { background: rgba(244, 67, 54, 0.2); color: #f44336; }
+        .task-status-cancelled { background: rgba(158, 158, 158, 0.2); color: #9e9e9e; }
+        .task-item-meta {
+            display: flex;
+            gap: 24px;
+            font-size: 13px;
+            color: #a0a0a0;
+            margin-bottom: 12px;
+            flex-wrap: wrap;
+        }
+        .task-failure-details {
+            margin-top: 8px;
+            border: 1px solid rgba(244, 67, 54, 0.35);
+            border-radius: 10px;
+            background: rgba(244, 67, 54, 0.08);
+            overflow: hidden;
+        }
+        .task-failure-summary {
+            cursor: pointer;
+            list-style: none;
+            font-size: 13px;
+            color: #fca5a5;
+            padding: 10px 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            user-select: none;
+        }
+        .task-failure-summary::-webkit-details-marker { display: none; }
+        .task-failure-summary::after {
+            content: '展开';
+            margin-left: auto;
+            font-size: 12px;
+            color: #fda4af;
+        }
+        .task-failure-details[open] .task-failure-summary::after { content: '收起'; }
+        .task-failure-content {
+            margin: 0;
+            padding: 0 12px 12px;
+            white-space: pre-wrap;
+            word-break: break-word;
+            font-size: 12px;
+            line-height: 1.6;
+            color: #fecaca;
+            font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+        }
+        .task-item-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 12px;
+        }
+        .task-progress-bar {
+            height: 4px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 2px;
+            overflow: hidden;
+            margin-bottom: 12px;
+        }
+        .task-progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #667eea, #764ba2);
+            transition: width 0.3s;
+        }
+        .task-error-modal {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 3000;
+        }
+        .task-error-modal.hidden { display: none; }
+        .task-error-backdrop {
+            position: absolute;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(4px);
+        }
+        .task-error-card {
+            position: relative;
+            width: min(720px, calc(100vw - 32px));
+            max-height: calc(100vh - 48px);
+            overflow: hidden;
+            border-radius: 16px;
+            background: #161b2e;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+        }
+        .task-error-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 20px 24px 16px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .task-error-title { font-size: 18px; font-weight: 600; color: #fff; }
+        .task-error-close {
+            width: 32px;
+            height: 32px;
+            border: none;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #fff;
+            cursor: pointer;
+            font-size: 18px;
+        }
+        .task-error-body { padding: 20px 24px 24px; overflow: auto; max-height: calc(100vh - 180px); }
+        .task-error-subtitle { font-size: 14px; color: #a0a0a0; margin-bottom: 10px; }
+        .task-error-content {
+            margin: 0;
+            padding: 16px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.05);
+            color: #f3f4f6;
+            font-size: 13px;
+            line-height: 1.6;
+            white-space: pre-wrap;
+            word-break: break-word;
+            font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+        }
+        .worker-monitor-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .worker-monitor-title {
+            font-size: 18px;
+            font-weight: 600;
+            color: #fff;
+        }
+        .worker-monitor-subtitle {
+            font-size: 13px;
+            color: #a0a0a0;
+        }
+        .worker-monitor-meta {
+            font-size: 12px;
+            color: #808080;
+        }
+        .scheduler-log-panel {
+            margin-top: 20px;
+            padding: 16px;
+            background: rgba(255, 255, 255, 0.04);
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .scheduler-log-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 12px;
+        }
+        .scheduler-log-title {
+            font-size: 16px;
+            font-weight: 600;
+            color: #fff;
+        }
+        .scheduler-log-subtitle {
+            font-size: 12px;
+            color: #808080;
+        }
+        .scheduler-log-list {
+            display: grid;
+            gap: 10px;
+        }
+        .scheduler-log-item {
+            padding: 12px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .scheduler-log-item-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            margin-bottom: 6px;
+        }
+        .scheduler-log-item-title {
+            color: #fff;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        .scheduler-log-item-time {
+            color: #808080;
+            font-size: 12px;
+            white-space: nowrap;
+        }
+        .scheduler-log-item-reason {
+            color: #d1d5db;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        .scheduler-log-item-meta {
+            margin-top: 8px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            color: #9ca3af;
+            font-size: 12px;
+        }
+        .worker-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 16px;
+        }
+        .worker-card {
+            padding: 16px;
+            background: rgba(255, 255, 255, 0.04);
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .worker-card.compact {
+            padding: 12px;
+        }
+        .worker-card.compact .worker-card-header {
+            margin-bottom: 8px;
+        }
+        .worker-card.compact .worker-card-subtitle {
+            display: none;
+        }
+        .worker-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            margin-bottom: 12px;
+        }
+        .worker-card-title {
+            font-size: 16px;
+            font-weight: 600;
+            color: #fff;
+            word-break: break-all;
+        }
+        .worker-card-subtitle {
+            margin-top: 4px;
+            font-size: 12px;
+            color: #a0a0a0;
+        }
+        .worker-card-body {
+            display: grid;
+            gap: 8px;
+        }
+        .worker-meta-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            font-size: 13px;
+        }
+        .worker-meta-row span:first-child {
+            color: #a0a0a0;
+        }
+        .worker-meta-row span:last-child {
+            text-align: right;
+            word-break: break-all;
+        }
+        .worker-gpu-list {
+            margin-top: 8px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .worker-gpu-chip {
+            padding: 6px 10px;
+            border-radius: 999px;
+            background: rgba(102, 126, 234, 0.15);
+            color: #cfd8ff;
+            font-size: 12px;
+        }
+        .worker-gpu-card {
+            min-width: 280px;
+            flex: 1 1 320px;
+            padding: 12px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .worker-gpu-card.warning {
+            border-color: rgba(245, 158, 11, 0.55);
+            background: rgba(245, 158, 11, 0.1);
+        }
+        .worker-gpu-card.danger {
+            border-color: rgba(239, 68, 68, 0.55);
+            background: rgba(239, 68, 68, 0.1);
+        }
+        .worker-gpu-title {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-weight: 600;
+            color: #f5f7ff;
+        }
+        .worker-gpu-metrics {
+            margin-top: 8px;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+            font-size: 12px;
+        }
+        .worker-gpu-metric {
+            padding: 8px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.04);
+        }
+        .worker-gpu-metric-label {
+            display: block;
+            color: #a0a0a0;
+            margin-bottom: 4px;
+        }
+        .worker-gpu-processes {
+            margin-top: 10px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .worker-gpu-process {
+            padding: 4px 8px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.35);
+            color: #dbe4ff;
+            font-size: 12px;
+        }
+        .badge-status-running {
+            background: rgba(16, 185, 129, 0.2);
+            color: #86efac;
+        }
+        .badge-status-idle {
+            background: rgba(102, 126, 234, 0.3);
+            color: #a0a0ff;
+        }
+        .badge-status-offline {
+            background: rgba(239, 68, 68, 0.18);
+            color: #fca5a5;
+        }
+        .tags-input {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 8px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            min-height: 44px;
+        }
+        .tag {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 12px;
+            background: rgba(102, 126, 234, 0.3);
+            border-radius: 20px;
+            font-size: 13px;
+        }
+        .tag-remove {
+            background: none;
+            border: none;
+            color: #fff;
+            cursor: pointer;
+            font-size: 16px;
+            line-height: 1;
+        }
+        .tag-input {
+            flex: 1;
+            min-width: 100px;
+            background: none;
+            border: none;
+            color: #e0e0e0;
+            font-size: 14px;
+            outline: none;
+        }
+        .run-mode-selector {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .run-mode-option {
+            flex: 1;
+            min-width: 100px;
+            padding: 16px 12px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 2px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            text-align: center;
+        }
+        .run-mode-option:hover {
+            border-color: rgba(102, 126, 234, 0.5);
+        }
+        .run-mode-option.active {
+            border-color: #667eea;
+            background: rgba(102, 126, 234, 0.1);
+        }
+        .run-mode-title {
+            font-weight: 600;
+            font-size: 18px;
+            margin-bottom: 6px;
+        }
+        .run-mode-desc {
+            font-size: 13px;
+            color: rgba(255, 255, 255, 0.6);
+        }
+        .two-columns {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 24px;
+        }
+        .panel {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            padding: 16px;
+        }
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 16px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .panel-title {
+            font-weight: 600;
+            font-size: 16px;
+        }
+        .available-nodes {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        .available-node-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px;
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 8px;
+            margin-bottom: 8px;
+            transition: all 0.2s ease;
+        }
+        .available-node-item:hover {
+            background: rgba(102, 126, 234, 0.1);
+            border-color: rgba(102, 126, 234, 0.3);
+        }
+        .node-info {
+            flex: 1;
+        }
+        .node-info-name {
+            font-weight: 500;
+            margin-bottom: 4px;
+        }
+        .node-info-meta {
+            font-size: 12px;
+            color: #808080;
+        }
+        .selected-nodes {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        .selected-node-item {
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            margin-bottom: 12px;
+            overflow: hidden;
+        }
+        .selected-node-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px;
+            background: rgba(102, 126, 234, 0.1);
+            cursor: pointer;
+        }
+        .selected-node-title {
+            font-weight: 500;
+        }
+        .selected-node-body {
+            padding: 16px;
+            display: none;
+        }
+        .selected-node-body.expanded {
+            display: block;
+        }
+        .field-row {
+            display: grid;
+            grid-template-columns: 100px 1fr;
+            gap: 12px;
+            margin-bottom: 12px;
+            align-items: center;
+        }
+        .field-row label {
+            font-size: 13px;
+            color: #a0a0a0;
+        }
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 500;
+            margin-left: 8px;
+        }
+        .badge-type {
+            background: rgba(102, 126, 234, 0.3);
+            color: #a0a0ff;
+        }
+        .badge-node-id {
+            background: rgba(16, 185, 129, 0.2);
+            color: #86efac;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>WebApp 管理</h1>
+            <div class="header-actions">
+                <button id="auth-action-button" type="button" class="btn btn-secondary">登录</button>
+                <a id="comfyui-entry-button" href="__COMFY_WEBAPP_URL__" target="_blank" class="btn btn-secondary" hidden>ComfyUI</a>
+                <button id="publish-management-toggle" type="button" class="btn btn-secondary panel-toggle" onclick="switchManagementPanel('publish')">发布管理</button>
+                <button id="task-management-toggle" type="button" class="btn btn-secondary panel-toggle" onclick="switchManagementPanel('tasks')">任务管理</button>
+                <button id="worker-monitor-toggle" type="button" class="btn btn-secondary panel-toggle" onclick="switchManagementPanel('workers')">节点管理</button>
+            </div>
+        </div>
+
+        <div id="publish-management-panel" class="page-panel">
+            <div class="stats-bar" id="stats-bar">
+                <div class="stat-card">
+                    <div class="value" id="stat-total">0</div>
+                    <div class="label">总数</div>
+                </div>
+                <div class="stat-card">
+                    <div class="value" id="stat-draft">0</div>
+                    <div class="label">草稿</div>
+                </div>
+                <div class="stat-card">
+                    <div class="value" id="stat-published">0</div>
+                    <div class="label">已发布</div>
+                </div>
+            </div>
+
+            <div class="tabs">
+                <button class="tab active" data-status="" onclick="filterByStatus('')">全部</button>
+                <button class="tab" data-status="draft" onclick="filterByStatus('draft')">草稿</button>
+                <button class="tab" data-status="published" onclick="filterByStatus('published')">已发布</button>
+                <button id="create-webapp-button" class="btn btn-primary" onclick="openCreateModal()" hidden>+ 创建 WebApp</button>
+            </div>
+
+            <div class="search-box">
+                <input type="text" id="publish-search-input" placeholder="搜索 WebApp..." onkeydown="handlePanelSearchKeydown(event, 'publish')">
+                <button type="button" class="btn btn-secondary" onclick="applyPublishSearch()">搜索</button>
+            </div>
+
+            <div id="webapp-grid" class="webapp-grid">
+                <div class="loading"><div class="spinner"></div></div>
+            </div>
+        </div>
+
+        <div id="worker-monitor-panel" class="worker-monitor page-panel" hidden>
+            <div class="worker-monitor-header">
+                <div>
+                    <div class="worker-monitor-title">节点管理</div>
+                    <div class="worker-monitor-subtitle">显示节点基本信息、当前状态和正在运行的任务数量</div>
+                </div>
+                <div class="worker-monitor-meta" id="worker-monitor-meta">点击“节点管理”后加载</div>
+            </div>
+            <div class="search-box">
+                <input type="text" id="worker-search-input" placeholder="搜索节点 ID、主机名或 IP..." onkeydown="handlePanelSearchKeydown(event, 'workers')">
+                <button type="button" class="btn btn-secondary" onclick="applyWorkerSearch()">搜索</button>
+                <details class="user-menu combo-menu" id="worker-status-menu">
+                    <summary id="worker-status-menu-label">在线节点</summary>
+                    <div class="combo-menu-panel">
+                        <button type="button" id="worker-status-toggle-all" class="combo-menu-button" onclick="setWorkerStatusFilter('all')">全部节点</button>
+                        <button type="button" id="worker-status-toggle-online" class="combo-menu-button active" onclick="setWorkerStatusFilter('online')">在线节点</button>
+                        <button type="button" id="worker-status-toggle-offline" class="combo-menu-button" onclick="setWorkerStatusFilter('offline')">离线节点</button>
+                    </div>
+                </details>
+                <details class="user-menu combo-menu" id="worker-card-mode-menu">
+                    <summary id="worker-card-mode-menu-label">精简模式</summary>
+                    <div class="combo-menu-panel">
+                        <button type="button" id="worker-card-mode-detailed" class="combo-menu-button" onclick="setWorkerCardMode('detailed')">详细模式</button>
+                        <button type="button" id="worker-card-mode-compact" class="combo-menu-button active" onclick="setWorkerCardMode('compact')">精简模式</button>
+                    </div>
+                </details>
+                <button type="button" class="btn btn-secondary" onclick="refreshWorkerMonitor()">刷新</button>
+            </div>
+            <div id="worker-grid" class="worker-grid">
+                <div class="loading"><div class="spinner"></div></div>
+            </div>
+            <div class="scheduler-log-panel">
+                <div class="scheduler-log-header">
+                    <div>
+                        <div class="scheduler-log-title">最近调度决策原因</div>
+                        <div class="scheduler-log-subtitle" id="scheduler-log-meta">点击“节点管理”后加载</div>
+                    </div>
+                </div>
+                <div id="scheduler-log-list" class="scheduler-log-list">
+                    <div class="empty-state" style="padding: 24px 12px;">
+                        <div class="empty-state-icon">🧭</div>
+                        <p>暂无调度记录</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="task-management-panel" class="page-panel" hidden>
+            <div class="stats-bar task-panel-stats">
+                <div class="stat-card pending">
+                    <div class="value" id="task-stat-pending">0</div>
+                    <div class="label">待处理</div>
+                </div>
+                <div class="stat-card running">
+                    <div class="value" id="task-stat-running">0</div>
+                    <div class="label">运行中</div>
+                </div>
+                <div class="stat-card completed">
+                    <div class="value" id="task-stat-completed">0</div>
+                    <div class="label">已完成</div>
+                </div>
+                <div class="stat-card failed">
+                    <div class="value" id="task-stat-failed">0</div>
+                    <div class="label">失败</div>
+                </div>
+            </div>
+
+            <div class="task-panel-filters">
+                <button class="btn btn-primary" type="button" onclick="refreshTasks()">刷新</button>
+                <div class="task-panel-filter-group">
+                    <label for="task-filter-status">状态:</label>
+                    <select id="task-filter-status" onchange="applyTaskFilters()">
+                        <option value="">全部</option>
+                        <option value="pending">待处理</option>
+                        <option value="running">运行中</option>
+                        <option value="completed">已完成</option>
+                        <option value="failed">失败</option>
+                    </select>
+                </div>
+                <div class="task-panel-filter-group">
+                    <label for="task-filter-search">搜索:</label>
+                    <div class="task-panel-search-actions">
+                        <input type="text" id="task-filter-search" placeholder="任务 ID / WebApp / Worker" onkeydown="handlePanelSearchKeydown(event, 'tasks')">
+                        <button type="button" class="btn btn-secondary" onclick="applyTaskSearch()">搜索</button>
+                    </div>
+                </div>
+                <div class="task-panel-filter-group">
+                    <button type="button" class="btn btn-secondary" id="task-batch-toggle" onclick="toggleTaskBatchMode()">批处理管理</button>
+                </div>
+                <div class="task-batch-actions" id="task-batch-actions">
+                    <label style="display: flex; align-items: center; gap: 4px; cursor: pointer;">
+                        <input type="checkbox" id="task-select-all-checkbox" class="select-all-checkbox" onchange="toggleTaskSelectAll()">
+                        全选
+                    </label>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="invertTaskSelection()">反选</button>
+                    <button type="button" class="btn btn-sm btn-danger" onclick="batchDeleteTasks()">删除</button>
+                    <button type="button" class="btn btn-sm btn-success" onclick="batchDownloadTaskOutputs()">下载</button>
+                </div>
+            </div>
+
+            <div class="task-panel-retention-hint" id="task-retention-hint">显示最近 15 天内的任务</div>
+
+            <div class="task-list-panel" id="task-list-panel">
+                <div class="empty-state">
+                    <div class="empty-state-icon">📭</div>
+                    <p>暂无任务</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="task-error-modal" class="task-error-modal hidden">
+        <div class="task-error-backdrop" onclick="closeTaskErrorModal()"></div>
+        <div class="task-error-card" role="dialog" aria-modal="true" aria-labelledby="task-error-modal-title">
+            <div class="task-error-header">
+                <div class="task-error-title" id="task-error-modal-title">任务错误详情</div>
+                <button class="task-error-close" type="button" onclick="closeTaskErrorModal()">×</button>
+            </div>
+            <div class="task-error-body">
+                <div class="task-error-subtitle" id="task-error-modal-subtitle">任务</div>
+                <pre class="task-error-content" id="task-error-modal-content">加载中...</pre>
+            </div>
+        </div>
+    </div>
+    
+    <div id="create-modal" class="modal-overlay">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>创建 WebApp</h2>
+                <button class="modal-close" onclick="closeCreateModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>应用名称 *</label>
+                    <input type="text" id="webapp-name" class="form-control" placeholder="起一个容易理解的应用名">
+                </div>
+                <div class="form-group">
+                    <label>应用介绍</label>
+                    <textarea id="webapp-description" class="form-control" placeholder="描述应用的功能和使用方法"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>上传工作流 *</label>
+                    <div class="workflow-upload" onclick="document.getElementById('workflow-file').click()">
+                        <div class="workflow-upload-icon">📁</div>
+                        <div class="workflow-upload-text">
+                            点击上传 ComfyUI 工作流 JSON 文件<br>
+                            或从剪贴板粘贴工作流
+                        </div>
+                        <input type="file" id="workflow-file" accept=".json" onchange="handleWorkflowUpload(event)">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>标签</label>
+                    <div class="tags-input" id="tags-input">
+                        <input type="text" class="tag-input" placeholder="输入标签后按回车" onkeydown="handleTagInput(event)">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>运行模式</label>
+                    <div class="run-mode-selector">
+                        <div class="run-mode-option active" data-mode="8g" onclick="selectRunMode('8g')">
+                            <div class="run-mode-title">8G</div>
+                            <div class="run-mode-desc">8GB 显存</div>
+                        </div>
+                        <div class="run-mode-option" data-mode="16g" onclick="selectRunMode('16g')">
+                            <div class="run-mode-title">16G</div>
+                            <div class="run-mode-desc">16GB 显存</div>
+                        </div>
+                        <div class="run-mode-option" data-mode="24g" onclick="selectRunMode('24g')">
+                            <div class="run-mode-title">24G</div>
+                            <div class="run-mode-desc">24GB 显存</div>
+                        </div>
+                        <div class="run-mode-option" data-mode="32g" onclick="selectRunMode('32g')">
+                            <div class="run-mode-title">32G</div>
+                            <div class="run-mode-desc">32GB 显存</div>
+                        </div>
+                        <div class="run-mode-option" data-mode="48g" onclick="selectRunMode('48g')">
+                            <div class="run-mode-title">48G</div>
+                            <div class="run-mode-desc">48GB 显存</div>
+                        </div>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 12px; justify-content: flex-end; margin-top: 24px;">
+                    <button class="btn btn-secondary" onclick="closeCreateModal()">取消</button>
+                    <button class="btn btn-primary" onclick="createWebApp()">创建并编辑节点</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div id="edit-modal" class="modal-overlay">
+        <div class="modal" style="max-width: 1200px;">
+            <div class="modal-header">
+                <h2>编辑 WebApp</h2>
+                <button class="modal-close" onclick="closeEditModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>应用名称</label>
+                    <input type="text" id="edit-webapp-name" class="form-control">
+                </div>
+                <div class="form-group">
+                    <label>应用介绍</label>
+                    <textarea id="edit-webapp-description" class="form-control"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>标签</label>
+                    <div class="tags-input" id="edit-tags-input">
+                        <input type="text" class="tag-input" placeholder="输入标签后按回车" onkeydown="handleEditTagInput(event)">
+                    </div>
+                </div>
+                <div class="two-columns">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="panel-title">可用节点</span>
+                            <span id="available-count">0 个节点</span>
+                        </div>
+                        <div class="search-box">
+                            <input type="text" id="node-search" placeholder="搜索节点..." oninput="renderAvailableNodes()">
+                        </div>
+                        <div id="available-nodes" class="available-nodes"></div>
+                    </div>
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="panel-title">已选节点</span>
+                            <span id="selected-count">0 个节点</span>
+                        </div>
+                        <div id="selected-nodes" class="selected-nodes"></div>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 12px; justify-content: flex-end; margin-top: 24px;">
+                    <button class="btn btn-secondary" onclick="closeEditModal()">取消</button>
+                    <button class="btn btn-success" onclick="publishWebApp()">发布</button>
+                    <button class="btn btn-primary" onclick="saveWebApp()">保存</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div id="toast" class="toast"></div>
+    
+    <script>
+        let webapps = [];
+        let currentFilter = '';
+        let publishSearchKeyword = '';
+        let taskSearchKeyword = '';
+        let taskRecords = [];
+        let taskMonitorTimer = null;
+        let taskPanelLoaded = false;
+        let taskBatchMode = false;
+        let workerSearchKeyword = '';
+        let workerStatusFilter = 'online';
+        let workerCardMode = 'compact';
+        const WORKER_STATUS_FILTER_KEY = 'manage.workerStatusFilter';
+        const WORKER_CARD_MODE_KEY = 'manage.workerCardMode';
+        let profile = null;
+        let currentWorkflow = null;
+        let tags = [];
+        let availableNodes = [];
+        let selectedNodes = [];
+        let currentWebApp = null;
+        let editTags = [];
+        let workerMonitor = { workers: [], recent_scheduling_logs: [], generated_at: null, summary: null };
+        let workerMonitorTimer = null;
+        let workerMonitorVisible = false;
+        let workerMonitorLoaded = false;
+        let currentManagementPanel = 'publish';
+        const authMode = "__AUTH_MODE__";
+
+        function getAuthHeaders() {
+            return { 'Content-Type': 'application/json' };
+        }
+
+        function showToast(message, type = 'success') {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.className = `toast ${type} show`;
+            setTimeout(() => toast.classList.remove('show'), 3000);
+        }
+
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#39;');
+        }
+
+        function triggerBrowserDownload(url, filename) {
+            const link = document.createElement('a');
+            link.href = url;
+            if (filename) {
+                link.download = filename;
+            }
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        }
+
+        function formatDateTimeUtc8(value) {
+            if (!value) return '-';
+            let normalized = String(value).trim();
+            normalized = normalized.replace(' ', 'T');
+            const hasTimezone = /([zZ]|[+-]\d{2}:\d{2})$/.test(normalized);
+            if (!hasTimezone) {
+                normalized += 'Z';
+            }
+            const date = new Date(normalized);
+            if (Number.isNaN(date.getTime())) {
+                return String(value);
+            }
+            return new Intl.DateTimeFormat('zh-CN', {
+                timeZone: 'Asia/Shanghai',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: false
+            }).format(date).replace(/\//g, '-');
+        }
+
+        function formatNodeValue(value) {
+            if (value === null || value === undefined || value === '') return '未设置';
+            if (typeof value === 'object') {
+                try {
+                    return JSON.stringify(value);
+                } catch (e) {
+                    return String(value);
+                }
+            }
+            return String(value);
+        }
+
+        function buildNodeTooltip(node) {
+            return `节点 ID: ${node.nodeId || '-'}\n默认值: ${formatNodeValue(node.fieldValue)}`;
+        }
+
+        function renderNodeTitle(node) {
+            const nodeName = escapeHtml(node.nodeName || node.displayName || `节点 ${node.nodeId || ''}`);
+            const nodeId = escapeHtml(node.nodeId || '-');
+            return `${nodeName}<span class="badge badge-node-id">ID ${nodeId}</span>`;
+        }
+
+        function resolveTaskFailureMessage(task) {
+            const directMessage = task?.error_message || task?.last_error || task?.failedReason;
+            if (directMessage) {
+                return String(directMessage);
+            }
+            if (!task?.node_errors) {
+                return '';
+            }
+            try {
+                return JSON.stringify(task.node_errors, null, 2);
+            } catch (e) {
+                return String(task.node_errors);
+            }
+        }
+
+        function renderTaskFailureDetails(task) {
+            const failureMessage = resolveTaskFailureMessage(task);
+            if (!failureMessage) {
+                return '';
+            }
+            return `
+                <details class="task-failure-details">
+                    <summary class="task-failure-summary">Worker 运行失败原因</summary>
+                    <pre class="task-failure-content">${escapeHtml(failureMessage)}</pre>
+                </details>
+            `;
+        }
+
+        function getProfilePermissions() {
+            return Array.isArray(profile?.permissions) ? profile.permissions.map(item => String(item || '')) : [];
+        }
+
+        function hasPermission(permission) {
+            if (!permission) {
+                return false;
+            }
+            return getProfilePermissions().includes(permission);
+        }
+
+        function canCreateWebapps() {
+            return getProfilePermissions().includes('comfy_master:create');
+        }
+
+        function canViewPublishedWebapps() {
+            return hasPermission('comfy_master:execute');
+        }
+
+        function canRunPublishedWebapps() {
+            return hasPermission('comfy_master:execute');
+        }
+
+        function shouldLoadManageScopeWebapps() {
+            return hasPermission('comfy_master:create')
+                || hasPermission('comfy_master:modify')
+                || hasPermission('comfy_master:delete');
+        }
+
+        function canModifyWebapp(webapp) {
+            if (!webapp) {
+                return false;
+            }
+            if (!isOwnedWebapp(webapp)) {
+                return false;
+            }
+            return hasPermission('comfy_master:modify');
+        }
+
+        function canDeleteWebapp(webapp) {
+            if (!webapp) {
+                return false;
+            }
+            if (!isOwnedWebapp(webapp)) {
+                return false;
+            }
+            return hasPermission('comfy_master:delete');
+        }
+
+        function isOwnedWebapp(webapp) {
+            if (!webapp) {
+                return false;
+            }
+            return String(webapp.owner_user_id || '') === String(profile?.user_id || '');
+        }
+
+        function parseTimestamp(value) {
+            const timestamp = Date.parse(String(value || ''));
+            return Number.isFinite(timestamp) ? timestamp : 0;
+        }
+
+        function mergeWebAppCollections(collections) {
+            const merged = new Map();
+            collections.forEach(({ items, manageable }) => {
+                (items || []).forEach(item => {
+                    const nextItem = { ...item, manageable };
+                    const existing = merged.get(nextItem.webapp_id);
+                    if (!existing) {
+                        merged.set(nextItem.webapp_id, nextItem);
+                        return;
+                    }
+                    const shouldReplace = (nextItem.manageable && !existing.manageable)
+                        || parseTimestamp(nextItem.updated_at) > parseTimestamp(existing.updated_at);
+                    if (shouldReplace) {
+                        merged.set(nextItem.webapp_id, nextItem);
+                    }
+                });
+            });
+            return Array.from(merged.values()).sort((left, right) => parseTimestamp(right.updated_at) - parseTimestamp(left.updated_at));
+        }
+
+        function getManageScope() {
+            if (!profile) {
+                return 'mine';
+            }
+            const roles = Array.isArray(profile.roles) ? profile.roles.map(item => String(item || '').toLowerCase()) : [];
+            const currentRole = String(profile.user_role || 'user').toLowerCase();
+            const adminRoles = ['admin', 'super_admin', 'superadmin'];
+            return adminRoles.includes(currentRole) || roles.some(role => adminRoles.includes(role)) ? 'all' : 'mine';
+        }
+
+        function getLoginUrl() {
+            return authMode === 'sso'
+                ? '/api/v1/auth/sso/login?redirect_path=/api/v1/webapp/manage-page'
+                : '/api/v1/webapp/login-page';
+        }
+
+        function syncUserMenuAuthState() {
+            const authActionButton = document.getElementById('auth-action-button');
+            const loggedIn = Boolean(profile);
+            if (authActionButton) {
+                const username = profile?.username || profile?.user_id || '用户';
+                authActionButton.textContent = loggedIn ? `退出 ${username}` : '登录';
+            }
+        }
+
+        async function loadProfile() {
+            const resolveProfileFromResponse = async (res) => {
+                if (res.status === 401) {
+                    return null;
+                }
+                const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+                if (!contentType.includes('application/json')) {
+                    return null;
+                }
+                const payload = await res.json();
+                if (!payload || payload.code !== 'OK' || !payload.data || typeof payload.data !== 'object') {
+                    return null;
+                }
+                return payload.data;
+            };
+            try {
+                const resolvedProfile = await resolveProfileFromResponse(
+                    await fetch('/api/v1/auth/me', { credentials: 'include' })
+                );
+                profile = resolvedProfile;
+                syncUserMenuAuthState();
+                if (!profile) {
+                    return false;
+                }
+                return true;
+            } catch (e) {
+                console.error('Load profile error:', e);
+                profile = null;
+                syncUserMenuAuthState();
+                return false;
+            }
+        }
+
+        async function handleLogout(event) {
+            if (event) {
+                event.preventDefault();
+            }
+            let nextUrl = `${window.location.origin}/api/v1/webapp/login-page?logged_out=1`;
+            try {
+                const response = await fetch('/api/v1/auth/logout?redirect_path=/api/v1/webapp/login-page%3Flogged_out%3D1', {
+                    method: 'GET',
+                    credentials: 'include',
+                });
+                const payload = await response.json().catch(() => null);
+                const logoutUrl = payload && payload.code === 'OK' && payload.data && typeof payload.data === 'object'
+                    ? payload.data.sso_logout_url
+                    : '';
+                if (logoutUrl) {
+                    nextUrl = logoutUrl;
+                }
+            } catch (e) {
+                console.error('Logout error:', e);
+            } finally {
+                profile = null;
+                syncUserMenuAuthState();
+                window.location.href = nextUrl;
+            }
+        }
+
+        function handleAuthAction(event) {
+            if (event) {
+                event.preventDefault();
+            }
+            if (profile) {
+                handleLogout(event);
+                return;
+            }
+            window.location.href = getLoginUrl();
+        }
+
+        async function fetchWebAppsByScope(scope) {
+            const res = await fetch(`/api/v1/webapps?page=1&page_size=100&scope=${encodeURIComponent(scope)}`, {
+                headers: getAuthHeaders()
+            });
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
+            }
+            const result = await res.json();
+            if (result.code !== 'OK') {
+                throw new Error(result.message || '请求失败');
+            }
+            return result.data.items || [];
+        }
+
+        async function loadWebApps() {
+            try {
+                const requests = [];
+                if (shouldLoadManageScopeWebapps()) {
+                    requests.push(
+                        fetchWebAppsByScope(getManageScope()).then(items => ({ items, manageable: true }))
+                    );
+                }
+                if (canViewPublishedWebapps()) {
+                    requests.push(
+                        fetchWebAppsByScope('published').then(items => ({ items, manageable: false }))
+                    );
+                }
+                if (!requests.length) {
+                    webapps = [];
+                    updateStats();
+                    renderWebApps();
+                    return;
+                }
+                webapps = mergeWebAppCollections(await Promise.all(requests));
+                updateStats();
+                renderWebApps();
+            } catch (e) {
+                showToast('加载失败: ' + e.message, 'error');
+            }
+        }
+
+        function formatRelativeSeconds(seconds) {
+            if (seconds === null || seconds === undefined) return '-';
+            if (seconds < 60) return `${seconds} 秒前`;
+            const minutes = Math.floor(seconds / 60);
+            if (minutes < 60) return `${minutes} 分钟前`;
+            const hours = Math.floor(minutes / 60);
+            return `${hours} 小时前`;
+        }
+
+        function formatBytes(bytes) {
+            const value = Number(bytes || 0);
+            if (!value) return '0 B';
+            const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+            let size = value;
+            let unitIndex = 0;
+            while (size >= 1024 && unitIndex < units.length - 1) {
+                size /= 1024;
+                unitIndex += 1;
+            }
+            return `${size.toFixed(size >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+        }
+
+        function getWorkerDisplayTaskCount(worker) {
+            const activeTaskCount = Number(worker?.active_task_count ?? 0);
+            const currentTaskCount = Number(worker?.current_task_count ?? 0);
+            return Math.max(activeTaskCount, currentTaskCount);
+        }
+
+        function sortWorkersForDisplay(workers) {
+            return [...workers].sort((left, right) => {
+                const leftDisplayCount = getWorkerDisplayTaskCount(left);
+                const rightDisplayCount = getWorkerDisplayTaskCount(right);
+                if (leftDisplayCount !== rightDisplayCount) {
+                    return rightDisplayCount - leftDisplayCount;
+                }
+                const leftOnline = left?.status === 'online' ? 1 : 0;
+                const rightOnline = right?.status === 'online' ? 1 : 0;
+                if (leftOnline !== rightOnline) {
+                    return rightOnline - leftOnline;
+                }
+                return String(left?.worker_id || '').localeCompare(String(right?.worker_id || ''), 'zh-CN');
+            });
+        }
+
+        function getInitialManagementPanel() {
+            const panel = new URLSearchParams(window.location.search).get('panel');
+            if (panel === 'tasks') {
+                return 'tasks';
+            }
+            return panel === 'workers' ? 'workers' : 'publish';
+        }
+
+        function formatMemoryGb(memoryMb) {
+            return `${(Number(memoryMb || 0) / 1024).toFixed(1)}GB`;
+        }
+
+        function getWorkerTotalMemoryMb(worker) {
+            const fromPayload = Number(worker?.gpu_total_memory_mb ?? 0);
+            if (fromPayload > 0) {
+                return fromPayload;
+            }
+            const gpus = Array.isArray(worker?.gpus) ? worker.gpus : [];
+            return gpus.reduce((sum, gpu) => sum + Number(gpu?.total_memory_mb ?? 0), 0);
+        }
+
+        function getGpuThresholds() {
+            return {
+                memoryGb: Number(workerMonitor.summary?.gpu_memory_insufficient_threshold_gb ?? 2),
+                normalUtilizationPercent: Number(workerMonitor.summary?.gpu_normal_utilization_percent ?? 30),
+                normalSustainedSec: Number(workerMonitor.summary?.gpu_normal_sustained_sec ?? 10),
+                overloadMemoryUsagePercent: Number(workerMonitor.summary?.gpu_overload_memory_usage_percent ?? 10),
+                overloadUtilizationPercent: Number(workerMonitor.summary?.gpu_overload_utilization_percent ?? 30),
+                overloadSustainedSec: Number(workerMonitor.summary?.gpu_overload_sustained_sec ?? 30)
+            };
+        }
+
+        function getGpuDisplayStatus(gpu) {
+            const totalMemoryMb = Number(gpu?.total_memory_mb ?? 0);
+            const usedMemoryMb = Number(gpu?.used_memory_mb ?? 0);
+            const remainingMemoryMb = Math.max(0, totalMemoryMb - usedMemoryMb);
+            const utilizationPercent = Number(gpu?.utilization_percent ?? 0);
+            const thresholds = getGpuThresholds();
+            const isMemoryInsufficient = remainingMemoryMb / 1024 <= thresholds.memoryGb;
+            const isGpuNormal = Boolean(gpu?.is_normal);
+            const isGpuOverloaded = Boolean(gpu?.is_overloaded);
+            const hasQueuedTasks = Boolean(gpu?.has_queued_tasks);
+            const badgeLabel = isGpuOverloaded
+                ? 'GPU 过载'
+                : (hasQueuedTasks ? '有排队任务' : (isGpuNormal ? '正常' : (isMemoryInsufficient ? '显存告警' : '待观察')));
+            const statusTone = isGpuOverloaded ? 'danger' : (isMemoryInsufficient ? 'warning' : 'normal');
+            return { badgeLabel, statusTone, thresholds, totalMemoryMb, usedMemoryMb, remainingMemoryMb, utilizationPercent };
+        }
+
+        function renderWorkerGpuCard(gpu) {
+            const statusInfo = getGpuDisplayStatus(gpu);
+            const totalMemoryMb = statusInfo.totalMemoryMb;
+            const usedMemoryMb = statusInfo.usedMemoryMb;
+            const remainingMemoryMb = statusInfo.remainingMemoryMb;
+            const utilizationPercent = statusInfo.utilizationPercent;
+            const memoryUsagePercent = totalMemoryMb > 0 ? (usedMemoryMb / totalMemoryMb) * 100 : 0;
+            const processCount = Number(gpu?.process_count ?? (Array.isArray(gpu?.processes) ? gpu.processes.length : 0));
+            const processes = Array.isArray(gpu?.processes) ? gpu.processes : [];
+            const thresholds = statusInfo.thresholds;
+            const isGpuNormal = Boolean(gpu?.is_normal);
+            const isGpuNormalTracking = !isGpuNormal && Boolean(gpu?.normal_since);
+            const isGpuOverloaded = Boolean(gpu?.is_overloaded);
+            const isGpuOverloadTracking = !isGpuOverloaded && Boolean(gpu?.overload_since);
+            const normalDurationSec = Math.max(0, Number(gpu?.normal_duration_sec ?? 0) || 0);
+            const overloadDurationSec = Math.max(0, Number(gpu?.overload_duration_sec ?? 0) || 0);
+            const normalSinceText = gpu?.normal_since ? formatDateTimeUtc8(gpu.normal_since) : '-';
+            const overloadSinceText = gpu?.overload_since ? formatDateTimeUtc8(gpu.overload_since) : '-';
+            const cardClass = statusInfo.statusTone === 'danger' ? 'danger' : (statusInfo.statusTone === 'warning' ? 'warning' : '');
+            const normalHint = isGpuNormal || isGpuNormalTracking
+                ? `正常条件：GPU 利用率<${thresholds.normalUtilizationPercent}% 持续 ${thresholds.normalSustainedSec} 秒`
+                : '';
+            const overloadHint = isGpuOverloaded || isGpuOverloadTracking
+                ? `过载条件：显存使用率>${thresholds.overloadMemoryUsagePercent}% 且利用率>${thresholds.overloadUtilizationPercent}% 持续 ${thresholds.overloadSustainedSec} 秒`
+                : '';
+            const processMarkup = processes.length
+                ? processes.map(process => `<span class="worker-gpu-process">PID ${escapeHtml(process.pid ?? '-')} · ${escapeHtml(process.process_name || 'unknown')} · ${escapeHtml(process.type || 'unknown')} · ${Number(process.used_memory_mb || 0)}MB</span>`).join('')
+                : '<span class="worker-gpu-process">无活跃进程</span>';
+            return `
+                <div class="worker-gpu-card ${cardClass}">
+                    <div class="worker-gpu-title">
+                        <span>GPU${escapeHtml(gpu?.gpu_index ?? '-')} · ${escapeHtml(gpu?.gpu_name || '-')}</span>
+                        <span class="worker-gpu-chip">${statusInfo.badgeLabel}</span>
+                    </div>
+                    <div class="worker-gpu-metrics">
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">显存总量</span><strong>${formatMemoryGb(totalMemoryMb)}</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">显存已用</span><strong>${formatMemoryGb(usedMemoryMb)}</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">显存剩余</span><strong>${formatMemoryGb(remainingMemoryMb)}</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">显存使用率</span><strong>${memoryUsagePercent.toFixed(1)}%</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">GPU 利用率</span><strong>${utilizationPercent}%</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">GPU 核心数</span><strong>${escapeHtml(gpu?.gpu_core_count ?? '-')}</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">温度</span><strong>${escapeHtml(gpu?.temperature_c ?? '-')}°C</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">活跃进程</span><strong>${processCount}</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">正常起点</span><strong>${escapeHtml(normalSinceText)}</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">正常持续</span><strong>${normalDurationSec}s</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">过载起点</span><strong>${escapeHtml(overloadSinceText)}</strong></div>
+                        <div class="worker-gpu-metric"><span class="worker-gpu-metric-label">过载持续</span><strong>${overloadDurationSec}s</strong></div>
+                    </div>
+                    ${normalHint ? `<div class="worker-monitor-meta" style="margin-bottom:8px;">${escapeHtml(normalHint)}</div>` : ''}
+                    ${overloadHint ? `<div class="worker-monitor-meta" style="margin-bottom:8px;">${escapeHtml(overloadHint)}</div>` : ''}
+                    <div class="worker-gpu-processes">${processMarkup}</div>
+                </div>
+            `;
+        }
+
+        function syncManagementPanelUrl() {
+            const url = new URL(window.location.href);
+            if (currentManagementPanel === 'publish') {
+                url.searchParams.delete('panel');
+            } else {
+                url.searchParams.set('panel', currentManagementPanel);
+            }
+            history.replaceState({}, '', url.toString());
+        }
+
+        function syncWorkerMonitorVisibility() {
+            const panel = document.getElementById('worker-monitor-panel');
+            const button = document.getElementById('worker-monitor-toggle');
+            panel.hidden = !workerMonitorVisible;
+            button.classList.toggle('active', workerMonitorVisible);
+            button.setAttribute('aria-expanded', String(workerMonitorVisible));
+        }
+
+        function normalizeWorkerStatusFilter(value) {
+            if (value === 'all') {
+                return 'all';
+            }
+            return value === 'offline' ? 'offline' : 'online';
+        }
+
+        function normalizeWorkerCardMode(value) {
+            return value === 'compact' ? 'compact' : 'detailed';
+        }
+
+        function syncWorkerMonitorControlStates() {
+            const statusMenuLabel = document.getElementById('worker-status-menu-label');
+            const modeMenuLabel = document.getElementById('worker-card-mode-menu-label');
+            const allButton = document.getElementById('worker-status-toggle-all');
+            const onlineButton = document.getElementById('worker-status-toggle-online');
+            const offlineButton = document.getElementById('worker-status-toggle-offline');
+            const detailedButton = document.getElementById('worker-card-mode-detailed');
+            const compactButton = document.getElementById('worker-card-mode-compact');
+            const isAll = workerStatusFilter === 'all';
+            const isOnline = workerStatusFilter === 'online';
+            if (allButton) {
+                allButton.classList.toggle('active', isAll);
+                allButton.setAttribute('aria-pressed', String(isAll));
+            }
+            if (onlineButton) {
+                onlineButton.classList.toggle('active', isOnline);
+                onlineButton.setAttribute('aria-pressed', String(isOnline));
+            }
+            if (offlineButton) {
+                const isOffline = workerStatusFilter === 'offline';
+                offlineButton.classList.toggle('active', isOffline);
+                offlineButton.setAttribute('aria-pressed', String(isOffline));
+            }
+            const isDetailed = workerCardMode === 'detailed';
+            if (detailedButton) {
+                detailedButton.classList.toggle('active', isDetailed);
+                detailedButton.setAttribute('aria-pressed', String(isDetailed));
+            }
+            if (compactButton) {
+                compactButton.classList.toggle('active', !isDetailed);
+                compactButton.setAttribute('aria-pressed', String(!isDetailed));
+            }
+            if (statusMenuLabel) {
+                const statusLabel = workerStatusFilter === 'all'
+                    ? '全部'
+                    : (workerStatusFilter === 'offline' ? '离线' : '在线');
+                statusMenuLabel.textContent = `${statusLabel}节点`;
+            }
+            if (modeMenuLabel) {
+                modeMenuLabel.textContent = `${workerCardMode === 'compact' ? '精简' : '详细'}模式`;
+            }
+        }
+
+        function setWorkerStatusFilter(status) {
+            workerStatusFilter = normalizeWorkerStatusFilter(status);
+            try {
+                localStorage.setItem(WORKER_STATUS_FILTER_KEY, workerStatusFilter);
+            } catch (_) {}
+            const statusMenu = document.getElementById('worker-status-menu');
+            if (statusMenu) {
+                statusMenu.removeAttribute('open');
+            }
+            syncWorkerMonitorControlStates();
+            renderWorkerMonitor();
+        }
+
+        function setWorkerCardMode(mode) {
+            workerCardMode = normalizeWorkerCardMode(mode);
+            try {
+                localStorage.setItem(WORKER_CARD_MODE_KEY, workerCardMode);
+            } catch (_) {}
+            const modeMenu = document.getElementById('worker-card-mode-menu');
+            if (modeMenu) {
+                modeMenu.removeAttribute('open');
+            }
+            syncWorkerMonitorControlStates();
+            renderWorkerMonitor();
+        }
+
+        function syncManagementPanel() {
+            const publishPanel = document.getElementById('publish-management-panel');
+            const taskPanel = document.getElementById('task-management-panel');
+            const taskButton = document.getElementById('task-management-toggle');
+            const publishButton = document.getElementById('publish-management-toggle');
+            const createButton = document.getElementById('create-webapp-button');
+            const comfyButton = document.getElementById('comfyui-entry-button');
+            const publishVisible = currentManagementPanel === 'publish';
+            const taskVisible = currentManagementPanel === 'tasks';
+            publishPanel.hidden = !publishVisible;
+            taskPanel.hidden = !taskVisible;
+            publishButton.classList.toggle('active', publishVisible);
+            taskButton.classList.toggle('active', taskVisible);
+            publishButton.setAttribute('aria-pressed', String(publishVisible));
+            taskButton.setAttribute('aria-pressed', String(taskVisible));
+            createButton.hidden = !publishVisible || !canCreateWebapps();
+            if (comfyButton) {
+                comfyButton.hidden = !canCreateWebapps();
+            }
+            workerMonitorVisible = currentManagementPanel === 'workers';
+            syncWorkerMonitorVisibility();
+        }
+
+        function renderWorkerMonitor() {
+            const container = document.getElementById('worker-grid');
+            const meta = document.getElementById('worker-monitor-meta');
+            syncWorkerMonitorControlStates();
+            const workers = sortWorkersForDisplay(workerMonitor.workers || []);
+            const logs = Array.isArray(workerMonitor.recent_scheduling_logs) ? workerMonitor.recent_scheduling_logs : [];
+            const filteredWorkers = workerSearchKeyword
+                ? workers.filter(worker => {
+                    const keyword = workerSearchKeyword.toLowerCase();
+                    const gpuNames = Array.isArray(worker.gpus) ? worker.gpus.map(gpu => gpu.gpu_name || '').join(' ') : '';
+                    return [worker.worker_id, worker.hostname, worker.ip, gpuNames]
+                        .some(value => String(value || '').toLowerCase().includes(keyword));
+                })
+                : workers;
+            const stateFilteredWorkers = workerStatusFilter === 'all'
+                ? filteredWorkers
+                : filteredWorkers.filter(worker => String(worker?.status || '').toLowerCase() === workerStatusFilter);
+            const generatedAt = formatDateTimeUtc8(workerMonitor.generated_at);
+            const onlineCount = workerMonitor.summary?.online_workers ?? 0;
+            const totalCount = workerMonitor.summary?.total_workers ?? workers.length;
+            const busyWorkers = workerMonitor.summary?.busy_workers ?? workers.filter(worker => getWorkerDisplayTaskCount(worker) > 0).length;
+            const filterLabel = workerStatusFilter === 'all' ? '全部' : (workerStatusFilter === 'offline' ? '离线' : '在线');
+            meta.textContent = `在线 ${onlineCount}/${totalCount} · 运行中 ${busyWorkers} · 当前筛选 ${filterLabel} · 最近调度 ${logs.length} 条 · 更新于 ${generatedAt}`;
+            renderSchedulingLogs(logs);
+            if (!stateFilteredWorkers.length) {
+                container.innerHTML = `
+                    <div class="empty-state" style="grid-column: 1 / -1; padding: 24px 12px;">
+                        <div class="empty-state-icon">🖥️</div>
+                        <p>${workers.length ? '当前筛选条件下无节点' : '暂无节点'}</p>
+                    </div>
+                `;
+                return;
+            }
+            container.innerHTML = stateFilteredWorkers.map(worker => `
+                <div class="worker-card ${workerCardMode === 'compact' ? 'compact' : ''}">
+                    <div class="worker-card-header">
+                        <div>
+                            <div class="worker-card-title">${escapeHtml(worker.worker_id || '-')}</div>
+                            <div class="worker-card-subtitle">${escapeHtml(worker.hostname || '-')} · ${escapeHtml(worker.ip || '-')}</div>
+                        </div>
+                        <span class="badge ${getWorkerDisplayTaskCount(worker) > 0 ? 'badge-status-running' : (worker.status === 'online' ? 'badge-status-idle' : 'badge-status-offline')}">${escapeHtml(getWorkerDisplayTaskCount(worker) > 0 ? '运行中' : (worker.status || '-'))}</span>
+                    </div>
+                    <div class="worker-card-body">
+                        ${workerCardMode === 'compact' ? `
+                        <div class="worker-meta-row"><span>并发/活跃任务</span><span>${getWorkerDisplayTaskCount(worker)} / ${worker.max_concurrency || 0}</span></div>
+                        <div class="worker-meta-row"><span>最后运行 Webapp</span><span title="${escapeHtml(worker.last_webapp_id || '-')}">${escapeHtml(worker.last_webapp_name || worker.last_webapp_id || '-')}</span></div>
+                        <div class="worker-meta-row"><span>心跳</span><span>${formatRelativeSeconds(worker.heartbeat_delay_sec)}</span></div>
+                        <div class="worker-meta-row"><span>GPU 总显存</span><span>${formatMemoryGb(getWorkerTotalMemoryMb(worker))}</span></div>
+                        <div class="worker-gpu-list">
+                            ${(Array.isArray(worker.gpus) && worker.gpus.length)
+                                ? worker.gpus.map(gpu => {
+                                    const statusInfo = getGpuDisplayStatus(gpu);
+                                    const name = gpu.gpu_name || `GPU${Number(gpu.gpu_index ?? 0)}`;
+                                    return `<span class="worker-gpu-chip">${escapeHtml(name)} · ${escapeHtml(statusInfo.badgeLabel)}</span>`;
+                                }).join('')
+                                : '<span class="worker-gpu-chip">未上报 GPU 信息</span>'}
+                        </div>
+                        ` : `
+                        <div class="worker-meta-row"><span>并发/活跃任务</span><span>${getWorkerDisplayTaskCount(worker)} / ${worker.max_concurrency || 0}</span></div>
+                        <div class="worker-meta-row"><span>运行中任务</span><span>${Number(worker.running_task_count ?? getWorkerDisplayTaskCount(worker))}</span></div>
+                        <div class="worker-meta-row"><span>最后运行 Webapp</span><span title="${escapeHtml(worker.last_webapp_id || '-')}">${escapeHtml(worker.last_webapp_name || worker.last_webapp_id || '-')}</span></div>
+                        <div class="worker-meta-row"><span>心跳</span><span>${formatRelativeSeconds(worker.heartbeat_delay_sec)}</span></div>
+                        <div class="worker-meta-row"><span>缓存模型</span><span>${worker.cache_model_count || 0}</span></div>
+                        <div class="worker-meta-row"><span>缓存体积</span><span>${formatBytes(worker.cache_total_bytes || 0)}</span></div>
+                        <div class="worker-meta-row"><span>GPU 数量</span><span>${Array.isArray(worker.gpus) ? worker.gpus.length : 0}</span></div>
+                        <div class="worker-gpu-list">
+                            ${(Array.isArray(worker.gpus) && worker.gpus.length)
+                                ? worker.gpus.map(gpu => renderWorkerGpuCard(gpu)).join('')
+                                : '<span class="worker-gpu-chip">未上报 GPU 信息</span>'}
+                        </div>
+                        `}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function renderSchedulingLogs(logs) {
+            const container = document.getElementById('scheduler-log-list');
+            const meta = document.getElementById('scheduler-log-meta');
+            const generatedAt = formatDateTimeUtc8(workerMonitor.generated_at);
+            meta.textContent = `最近 ${logs.length} 条 · 更新于 ${generatedAt}`;
+            if (!logs.length) {
+                container.innerHTML = `
+                    <div class="empty-state" style="padding: 24px 12px;">
+                        <div class="empty-state-icon">🧭</div>
+                        <p>暂无调度记录</p>
+                    </div>
+                `;
+                return;
+            }
+            container.innerHTML = logs.map(log => {
+                const detail = (log && typeof log.detail === 'object' && log.detail) ? log.detail : {};
+                const onlineWorkerIds = Array.isArray(detail.online_worker_ids)
+                    ? detail.online_worker_ids.filter(item => String(item || '').trim())
+                    : [];
+                const displayWorkerId = String(log.worker_id || '').trim() || (onlineWorkerIds[0] ? String(onlineWorkerIds[0]) : '-');
+                return `
+                <div class="scheduler-log-item">
+                    <div class="scheduler-log-item-header">
+                        <div class="scheduler-log-item-title">${escapeHtml(log.webapp_name || log.webapp_id || '未关联 WebApp')}</div>
+                        <div class="scheduler-log-item-time">${escapeHtml(formatDateTimeUtc8(log.created_at))}</div>
+                    </div>
+                    <div class="scheduler-log-item-reason">${escapeHtml(log.decision_reason || log.event || '-')}</div>
+                    <div class="scheduler-log-item-meta">
+                        <span>任务: ${escapeHtml(log.task_id || '-')}</span>
+                        <span>节点: ${escapeHtml(displayWorkerId)}</span>
+                        <span>事件: ${escapeHtml(log.event || '-')}</span>
+                        <span>级别: ${escapeHtml(log.level || '-')}</span>
+                    </div>
+                </div>
+            `;
+            }).join('');
+        }
+
+        function normalizeTaskStatus(status) {
+            return String(status || '').trim().toLowerCase() || 'pending';
+        }
+
+        function getTaskStatusLabel(status) {
+            const statusMap = {
+                pending: '待处理',
+                assigned: '已分配',
+                running: '运行中',
+                completed: '已完成',
+                failed: '失败',
+                cancelling: '取消中',
+                cancelled: '已取消'
+            };
+            return statusMap[normalizeTaskStatus(status)] || String(status || '未知');
+        }
+
+        function getTaskStatusClass(status) {
+            const normalized = normalizeTaskStatus(status);
+            if (normalized === 'assigned') {
+                return 'running';
+            }
+            if (normalized === 'cancelling') {
+                return 'failed';
+            }
+            return ['pending', 'running', 'completed', 'failed', 'cancelled'].includes(normalized) ? normalized : 'pending';
+        }
+
+        function updateTaskStats(tasks) {
+            const counts = {
+                pending: 0,
+                running: 0,
+                completed: 0,
+                failed: 0
+            };
+            tasks.forEach(task => {
+                const status = normalizeTaskStatus(task.status);
+                if (status === 'pending') counts.pending += 1;
+                if (status === 'assigned' || status === 'running' || status === 'cancelling') counts.running += 1;
+                if (status === 'completed' || status === 'cancelled') counts.completed += 1;
+                if (status === 'failed') counts.failed += 1;
+            });
+            document.getElementById('task-stat-pending').textContent = counts.pending;
+            document.getElementById('task-stat-running').textContent = counts.running;
+            document.getElementById('task-stat-completed').textContent = counts.completed;
+            document.getElementById('task-stat-failed').textContent = counts.failed;
+        }
+
+        function matchesTaskStatusFilter(task, filterValue) {
+            const status = normalizeTaskStatus(task.status);
+            if (!filterValue) {
+                return true;
+            }
+            if (filterValue === 'running') {
+                return status === 'assigned' || status === 'running' || status === 'cancelling';
+            }
+            if (filterValue === 'completed') {
+                return status === 'completed' || status === 'cancelled';
+            }
+            return status === filterValue;
+        }
+
+        function renderTasks() {
+            const container = document.getElementById('task-list-panel');
+            const statusFilter = document.getElementById('task-filter-status').value;
+            let filtered = [...taskRecords];
+            if (statusFilter) {
+                filtered = filtered.filter(task => matchesTaskStatusFilter(task, statusFilter));
+            }
+            if (taskSearchKeyword) {
+                const keyword = taskSearchKeyword.toLowerCase();
+                filtered = filtered.filter(task => [task.task_id, task.webapp_id, task.assigned_worker_id]
+                    .some(value => String(value || '').toLowerCase().includes(keyword)));
+            }
+            if (!filtered.length) {
+                container.innerHTML = `
+                    <div class="empty-state" style="padding: 32px 16px;">
+                        <div class="empty-state-icon">📭</div>
+                        <p>${taskRecords.length ? '未找到匹配任务' : '暂无任务'}</p>
+                    </div>
+                `;
+                return;
+            }
+            container.innerHTML = filtered.map(task => {
+                const progress = Number(task.progress ?? 0);
+                const progressPercent = Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress * 100))) : 0;
+                const statusClass = getTaskStatusClass(task.status);
+                const workerText = task.assigned_worker_id ? `Worker ${escapeHtml(task.assigned_worker_id)}` : '未分配';
+                const failureMessage = resolveTaskFailureMessage(task);
+                const normalizedStatus = normalizeTaskStatus(task.status);
+                const canDelete = ['completed', 'failed', 'cancelled'].includes(normalizedStatus);
+                const checkboxHtml = taskBatchMode
+                    ? `<input type="checkbox" class="task-checkbox" data-task-id="${escapeHtml(task.task_id)}" data-task-status="${escapeHtml(normalizedStatus)}" onchange="updateTaskBatchActions()">`
+                    : '';
+                return `
+                    <div class="task-item-card">
+                        <div class="task-item-row">
+                            ${checkboxHtml}
+                            <div class="task-item-content">
+                                <div class="task-item-header">
+                                    <div>
+                                        <div class="task-item-name">${escapeHtml(task.webapp_name || task.webapp_id || '未命名任务')}</div>
+                                        <div class="task-item-id">任务 ID: ${escapeHtml(task.task_id || '-')}</div>
+                                    </div>
+                                    <span class="task-status-badge task-status-${statusClass}">${escapeHtml(getTaskStatusLabel(task.status))}</span>
+                                </div>
+                                <div class="task-item-meta">
+                                    <span>节点: ${workerText}</span>
+                                    <span>创建时间: ${escapeHtml(formatDateTimeUtc8(task.created_at))}</span>
+                                    <span>优先级: ${escapeHtml(task.priority ?? 0)}</span>
+                                    <span>重试: ${escapeHtml(task.retry_count ?? 0)}/${escapeHtml(task.max_retries ?? 0)}</span>
+                                </div>
+                                <div class="task-progress-bar">
+                                    <div class="task-progress-fill" style="width: ${progressPercent}%;"></div>
+                                </div>
+                                <div class="task-item-meta">
+                                    <span>进度: ${progressPercent}%</span>
+                                    <span>调度次数: ${escapeHtml(task.schedule_attempt ?? 0)}</span>
+                                </div>
+                                ${renderTaskFailureDetails(task)}
+                                <div class="task-item-actions">
+                                    ${['pending', 'running', 'assigned'].includes(normalizedStatus)
+                                        ? `<button class="btn btn-sm btn-danger" type="button" onclick="cancelTask('${escapeHtml(task.task_id)}')">取消</button>` : ''}
+                                    ${normalizedStatus === 'completed'
+                                        ? `<button class="btn btn-sm btn-success" type="button" onclick="downloadTaskOutputs('${escapeHtml(task.task_id)}')">下载</button>` : ''}
+                                    ${failureMessage
+                                        ? `<button class="btn btn-sm btn-secondary" type="button" onclick="viewTaskError('${escapeHtml(task.task_id)}')">查看错误</button>` : ''}
+                                    ${canDelete
+                                        ? `<button class="btn btn-sm btn-danger" type="button" onclick="deleteTask('${escapeHtml(task.task_id)}')">删除</button>` : ''}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function scheduleTaskRefresh() {
+            if (taskMonitorTimer) {
+                clearTimeout(taskMonitorTimer);
+            }
+            if (document.hidden || currentManagementPanel !== 'tasks') {
+                return;
+            }
+            taskMonitorTimer = setTimeout(async () => {
+                await loadTasks(true);
+                scheduleTaskRefresh();
+            }, 5000);
+        }
+
+        async function loadTasks(silent = false) {
+            try {
+                const res = await fetch('/api/v1/tasks?page=1&page_size=100&since_days=15', { headers: getAuthHeaders() });
+                if (res.status === 401) {
+                    if (!silent) {
+                        showToast('请先登录', 'error');
+                        setTimeout(() => {
+                            window.location.href = getLoginUrl();
+                        }, 1000);
+                    }
+                    return;
+                }
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                const result = await res.json();
+                if (result.code !== 'OK') {
+                    throw new Error(result.message || '请求失败');
+                }
+                taskRecords = Array.isArray(result.data?.items) ? result.data.items : [];
+                taskPanelLoaded = true;
+                updateTaskStats(taskRecords);
+                renderTasks();
+            } catch (e) {
+                if (!silent) {
+                    showToast('加载任务失败: ' + e.message, 'error');
+                }
+            }
+        }
+
+        function applyTaskFilters() {
+            renderTasks();
+        }
+
+        function applyTaskSearch() {
+            taskSearchKeyword = document.getElementById('task-filter-search').value.trim();
+            renderTasks();
+        }
+
+        function refreshTasks() {
+            document.getElementById('task-list-panel').innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+            loadTasks().finally(() => scheduleTaskRefresh());
+        }
+
+        async function cancelTask(taskId) {
+            if (!taskId) {
+                return;
+            }
+            try {
+                const res = await fetch(`/api/v1/task/${encodeURIComponent(taskId)}/cancel`, {
+                    method: 'POST',
+                    headers: getAuthHeaders()
+                });
+                const result = await res.json();
+                if (result.code !== 'OK') {
+                    throw new Error(result.message || '取消失败');
+                }
+                showToast('任务取消成功', 'success');
+                await loadTasks();
+            } catch (e) {
+                showToast('取消任务失败: ' + e.message, 'error');
+            }
+        }
+
+        async function deleteTask(taskId) {
+            if (!taskId) {
+                return;
+            }
+            try {
+                const res = await fetch(`/api/v1/task/${encodeURIComponent(taskId)}`, {
+                    method: 'DELETE',
+                    headers: getAuthHeaders()
+                });
+                const result = await res.json();
+                if (result.code !== 'OK') {
+                    throw new Error(result.message || '删除失败');
+                }
+                showToast('任务删除成功', 'success');
+                await loadTasks();
+            } catch (e) {
+                showToast('删除任务失败: ' + e.message, 'error');
+            }
+        }
+
+        function updateTaskBatchActions() {
+            const checkboxes = document.querySelectorAll('.task-checkbox:checked');
+            const batchActions = document.getElementById('task-batch-actions');
+            const selectAllCheckbox = document.getElementById('task-select-all-checkbox');
+            const allCheckboxes = document.querySelectorAll('.task-checkbox');
+            if (taskBatchMode) {
+                batchActions.classList.add('visible');
+                selectAllCheckbox.checked = allCheckboxes.length > 0 && checkboxes.length === allCheckboxes.length;
+            } else {
+                batchActions.classList.remove('visible');
+            }
+        }
+
+        function toggleTaskBatchMode() {
+            taskBatchMode = !taskBatchMode;
+            const toggleBtn = document.getElementById('task-batch-toggle');
+            const batchActions = document.getElementById('task-batch-actions');
+            const selectAllCheckbox = document.getElementById('task-select-all-checkbox');
+            if (taskBatchMode) {
+                toggleBtn.textContent = '取消批处理';
+                toggleBtn.classList.add('btn-danger');
+                toggleBtn.classList.remove('btn-secondary');
+            } else {
+                toggleBtn.textContent = '批处理管理';
+                toggleBtn.classList.remove('btn-danger');
+                toggleBtn.classList.add('btn-secondary');
+                selectAllCheckbox.checked = false;
+            }
+            renderTasks();
+            updateTaskBatchActions();
+        }
+
+        function toggleTaskSelectAll() {
+            const selectAllCheckbox = document.getElementById('task-select-all-checkbox');
+            const checkboxes = document.querySelectorAll('.task-checkbox');
+            checkboxes.forEach(cb => cb.checked = selectAllCheckbox.checked);
+            updateTaskBatchActions();
+        }
+
+        function invertTaskSelection() {
+            const checkboxes = document.querySelectorAll('.task-checkbox');
+            checkboxes.forEach(cb => cb.checked = !cb.checked);
+            updateTaskBatchActions();
+        }
+
+        function getSelectedTaskIds() {
+            const checkboxes = document.querySelectorAll('.task-checkbox:checked');
+            return Array.from(checkboxes).map(cb => parseInt(cb.dataset.taskId));
+        }
+
+        async function batchDeleteTasks() {
+            const taskIds = getSelectedTaskIds();
+            if (taskIds.length === 0) {
+                showToast('请先选择要删除的任务', 'error');
+                return;
+            }
+            if (!confirm(`确定要删除选中的 ${taskIds.length} 个任务吗？`)) {
+                return;
+            }
+            try {
+                const res = await fetch('/api/v1/tasks/batch-delete', {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({ task_ids: taskIds })
+                });
+                const result = await res.json();
+                if (result.code === 'OK') {
+                    const data = result.data || {};
+                    const deleted = data.deleted || [];
+                    const failed = data.failed || [];
+                    if (failed.length === 0) {
+                        showToast(`成功删除 ${deleted.length} 个任务`, 'success');
+                    } else {
+                        showToast(`删除 ${deleted.length} 个任务，${failed.length} 个失败`, 'error');
+                    }
+                    await loadTasks();
+                } else {
+                    showToast('批量删除失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('批量删除失败: ' + e.message, 'error');
+            }
+        }
+
+        async function batchDownloadTaskOutputs() {
+            const taskIds = getSelectedTaskIds();
+            if (taskIds.length === 0) {
+                showToast('请先选择要下载的任务', 'error');
+                return;
+            }
+            try {
+                showToast('正在打包下载...', 'success');
+                const res = await fetch('/api/v1/tasks/batch-download', {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({ task_ids: taskIds })
+                });
+                if (!res.ok) {
+                    const result = await res.json();
+                    showToast('批量下载失败: ' + (result.message || '请求失败'), 'error');
+                    return;
+                }
+                const blob = await res.blob();
+                const url = window.URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'tasks_outputs.zip';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                window.URL.revokeObjectURL(url);
+                showToast('下载完成', 'success');
+            } catch (e) {
+                showToast('批量下载失败: ' + e.message, 'error');
+            }
+        }
+
+        async function downloadTaskOutputs(taskId) {
+            if (!taskId) {
+                return;
+            }
+            try {
+                const res = await fetch(`/api/v1/task/${encodeURIComponent(taskId)}/outputs`, {
+                    headers: getAuthHeaders()
+                });
+                const result = await res.json();
+                if (result.code !== 'OK') {
+                    throw new Error(result.message || '无法获取输出列表');
+                }
+                const items = Array.isArray(result.data?.items) ? result.data.items : [];
+                if (!items.length) {
+                    showToast('当前任务暂无可下载输出', 'error');
+                    return;
+                }
+                items.forEach(item => triggerBrowserDownload(item.url, item.filename));
+                showToast(items.length === 1 ? '开始下载输出文件' : `开始下载 ${items.length} 个输出文件`, 'success');
+            } catch (e) {
+                showToast('下载失败: ' + e.message, 'error');
+            }
+        }
+
+        function viewTaskError(taskId) {
+            const modal = document.getElementById('task-error-modal');
+            const task = taskRecords.find(item => String(item.task_id) === String(taskId));
+            const errorMessage = task?.last_error || task?.error_message || '暂无错误详情';
+            document.getElementById('task-error-modal-subtitle').textContent = `任务 ${taskId}`;
+            document.getElementById('task-error-modal-content').textContent = String(errorMessage || '暂无错误详情');
+            modal.classList.remove('hidden');
+        }
+
+        function closeTaskErrorModal() {
+            document.getElementById('task-error-modal').classList.add('hidden');
+        }
+
+        function scheduleWorkerMonitorRefresh() {
+            if (workerMonitorTimer) {
+                clearTimeout(workerMonitorTimer);
+            }
+            if (document.hidden || !workerMonitorVisible) {
+                return;
+            }
+            workerMonitorTimer = setTimeout(async () => {
+                await loadWorkerMonitor(true);
+                scheduleWorkerMonitorRefresh();
+            }, 5000);
+        }
+
+        async function switchManagementPanel(panel, syncUrl = true) {
+            currentManagementPanel = panel === 'workers' || panel === 'tasks' ? panel : 'publish';
+            if (syncUrl) {
+                syncManagementPanelUrl();
+            }
+            syncManagementPanel();
+            if (workerMonitorTimer) {
+                clearTimeout(workerMonitorTimer);
+                workerMonitorTimer = null;
+            }
+            if (taskMonitorTimer) {
+                clearTimeout(taskMonitorTimer);
+                taskMonitorTimer = null;
+            }
+            if (currentManagementPanel === 'tasks') {
+                if (!taskPanelLoaded) {
+                    document.getElementById('task-list-panel').innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+                }
+                await loadTasks();
+                scheduleTaskRefresh();
+                return;
+            }
+            if (currentManagementPanel === 'workers') {
+                if (!workerMonitorLoaded) {
+                    document.getElementById('worker-grid').innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+                }
+                await loadWorkerMonitor();
+                scheduleWorkerMonitorRefresh();
+            }
+        }
+
+        async function loadWorkerMonitor(silent = false) {
+            try {
+                if (!workerMonitorVisible && silent) {
+                    return;
+                }
+                const res = await fetch('/api/v1/scheduler/overview?limit=20', { headers: getAuthHeaders() });
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                const result = await res.json();
+                if (result.code !== 'OK') {
+                    throw new Error(result.message || '请求失败');
+                }
+                workerMonitor = result.data || { workers: [], recent_scheduling_logs: [], generated_at: null, summary: null };
+                workerMonitorLoaded = true;
+                renderWorkerMonitor();
+            } catch (e) {
+                if (!silent) {
+                    showToast('加载节点管理失败: ' + e.message, 'error');
+                }
+            }
+        }
+
+        function updateStats() {
+            const total = webapps.length;
+            const published = webapps.filter(w => w.is_published).length;
+            const draft = total - published;
+            document.getElementById('stat-total').textContent = total;
+            document.getElementById('stat-draft').textContent = draft;
+            document.getElementById('stat-published').textContent = published;
+        }
+
+        function renderWebApps() {
+            const grid = document.getElementById('webapp-grid');
+            let filtered = webapps;
+            
+            if (currentFilter === 'draft') {
+                filtered = webapps.filter(w => !w.is_published);
+            } else if (currentFilter === 'published') {
+                filtered = webapps.filter(w => w.is_published);
+            }
+            
+            if (publishSearchKeyword) {
+                filtered = filtered.filter(w => 
+                    [w.name, w.webapp_id, w.description]
+                        .some(value => String(value || '').toLowerCase().includes(publishSearchKeyword.toLowerCase()))
+                );
+            }
+            
+            if (filtered.length === 0) {
+                grid.innerHTML = `
+                    <div class="empty-state" style="grid-column: 1 / -1;">
+                        <div class="empty-state-icon">📭</div>
+                        <p>暂无 WebApp</p>
+                    </div>
+                `;
+                return;
+            }
+            
+            grid.innerHTML = filtered.map(webapp => `
+                ${(() => {
+                    const canRun = canRunPublishedWebapps() && Boolean(webapp.is_published);
+                    const canEdit = canModifyWebapp(webapp);
+                    const canTogglePublish = canModifyWebapp(webapp);
+                    const canRemove = canDeleteWebapp(webapp);
+                    return `
+                <div class="webapp-card">
+                    <div class="webapp-cover">
+                        <span class="webapp-status ${webapp.is_published ? 'status-published' : 'status-draft'}">
+                            ${webapp.is_published ? '已发布' : '草稿'}
+                        </span>
+                    </div>
+                    <div class="webapp-content">
+                        <div class="webapp-title">${webapp.name || webapp.webapp_id}</div>
+                        <div class="webapp-description">${webapp.description || '暂无描述'}</div>
+                        <div class="webapp-meta">
+                            <span>节点: ${webapp.nodeInfoList?.length || 0}</span>
+                            <span>更新: ${escapeHtml(formatDateTimeUtc8(webapp.updated_at))}</span>
+                        </div>
+                        <div class="webapp-actions">
+                            ${canRun ? `<button class="btn btn-sm btn-success" onclick="runWebApp('${webapp.webapp_id}')">运行</button>` : ''}
+                            ${canEdit ? `<button class="btn btn-sm btn-secondary" onclick="editWebApp('${webapp.webapp_id}')">编辑</button>` : ''}
+                            ${canTogglePublish ? `<button class="btn btn-sm ${webapp.is_published ? 'btn-secondary' : 'btn-success'}" 
+                                onclick="togglePublish('${webapp.webapp_id}', ${webapp.is_published})">
+                                ${webapp.is_published ? '取消发布' : '发布'}
+                            </button>` : ''}
+                            ${canRemove ? `<button class="btn btn-sm btn-danger" onclick="deleteWebApp('${webapp.webapp_id}')">删除</button>` : ''}
+                        </div>
+                    </div>
+                </div>
+                    `;
+                })()}
+            `).join('');
+        }
+
+        function filterByStatus(status) {
+            currentFilter = status;
+            document.querySelectorAll('.tab').forEach(tab => {
+                tab.classList.toggle('active', tab.dataset.status === status);
+            });
+            renderWebApps();
+        }
+
+        function handlePanelSearchKeydown(event, panel) {
+            if (event.key !== 'Enter') {
+                return;
+            }
+            event.preventDefault();
+            if (panel === 'tasks') {
+                applyTaskSearch();
+                return;
+            }
+            if (panel === 'workers') {
+                applyWorkerSearch();
+                return;
+            }
+            applyPublishSearch();
+        }
+
+        function applyPublishSearch() {
+            publishSearchKeyword = document.getElementById('publish-search-input').value.trim();
+            renderWebApps();
+        }
+
+        function applyWorkerSearch() {
+            workerSearchKeyword = document.getElementById('worker-search-input').value.trim();
+            renderWorkerMonitor();
+        }
+
+        function refreshWorkerMonitor() {
+            document.getElementById('worker-grid').innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+            loadWorkerMonitor().finally(() => scheduleWorkerMonitorRefresh());
+        }
+
+        function openCreateModal() {
+            document.getElementById('webapp-name').value = '';
+            document.getElementById('webapp-description').value = '';
+            currentWorkflow = null;
+            tags = [];
+            renderTags();
+            document.getElementById('create-modal').classList.add('active');
+        }
+
+        function closeCreateModal() {
+            document.getElementById('create-modal').classList.remove('active');
+        }
+
+        function handleTagInput(event) {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                const input = event.target;
+                const value = input.value.trim();
+                if (value && !tags.includes(value)) {
+                    tags.push(value);
+                    renderTags();
+                }
+                input.value = '';
+            }
+        }
+
+        function renderTags() {
+            const container = document.getElementById('tags-input');
+            const input = container.querySelector('.tag-input');
+            container.innerHTML = '';
+            tags.forEach((tag, index) => {
+                const tagEl = document.createElement('span');
+                tagEl.className = 'tag';
+                tagEl.innerHTML = `${tag}<button class="tag-remove" onclick="removeTag(${index})">&times;</button>`;
+                container.appendChild(tagEl);
+            });
+            container.appendChild(input || document.createElement('input'));
+            const newInput = container.querySelector('.tag-input') || document.createElement('input');
+            newInput.type = 'text';
+            newInput.className = 'tag-input';
+            newInput.placeholder = '输入标签后按回车';
+            newInput.onkeydown = handleTagInput;
+            if (!container.contains(newInput)) container.appendChild(newInput);
+        }
+
+        function removeTag(index) {
+            tags.splice(index, 1);
+            renderTags();
+        }
+
+        function selectRunMode(mode) {
+            document.querySelectorAll('.run-mode-option').forEach(opt => {
+                opt.classList.toggle('active', opt.dataset.mode === mode);
+            });
+        }
+
+        function getSelectedRunMode() {
+            const active = document.querySelector('.run-mode-option.active');
+            return active ? active.dataset.mode : '8g';
+        }
+
+        function handleWorkflowUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    currentWorkflow = JSON.parse(e.target.result);
+                    showToast('工作流加载成功', 'success');
+                } catch (err) {
+                    showToast('JSON 解析失败', 'error');
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        async function createWebApp() {
+            const name = document.getElementById('webapp-name').value.trim();
+            const description = document.getElementById('webapp-description').value.trim();
+            const runMode = getSelectedRunMode();
+            
+            if (!name) {
+                showToast('请输入应用名称', 'error');
+                return;
+            }
+            if (!currentWorkflow) {
+                showToast('请上传工作流文件', 'error');
+                return;
+            }
+            
+            try {
+                const res = await fetch('/api/v1/webapp', {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({
+                        name,
+                        description,
+                        workflow_json: currentWorkflow,
+                        tags: tags,
+                        created_by: profile?.user_id || '',
+                        run_mode: runMode
+                    })
+                });
+                const result = await res.json();
+                if (result.code === 'OK') {
+                    showToast('创建成功，正在加载节点...', 'success');
+                    closeCreateModal();
+                    await loadWebApps();
+                    openEditModal(result.data.webapp_id);
+                } else {
+                    showToast('创建失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('创建失败: ' + e.message, 'error');
+            }
+        }
+
+        async function openEditModal(webappId) {
+            try {
+                const scope = getManageScope();
+                const res = await fetch(`/api/v1/webapp/${encodeURIComponent(webappId)}?scope=${encodeURIComponent(scope)}`, {
+                    headers: getAuthHeaders()
+                });
+                const result = await res.json();
+                if (result.code === 'OK') {
+                    currentWebApp = result.data;
+                    document.getElementById('edit-webapp-name').value = currentWebApp.name || '';
+                    document.getElementById('edit-webapp-description').value = currentWebApp.description || '';
+                    editTags = currentWebApp.tags || [];
+                    renderEditTags();
+                    
+                    const allNodes = (currentWebApp.nodeInfoList || []).map(node => ({...node}));
+                    selectedNodes = allNodes.filter(node => node.selected);
+                    availableNodes = allNodes.filter(node => !node.selected);
+                    
+                    renderAvailableNodes();
+                    renderSelectedNodes();
+                    document.getElementById('edit-modal').classList.add('active');
+                } else {
+                    showToast('加载失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('加载失败: ' + e.message, 'error');
+            }
+        }
+
+        function closeEditModal() {
+            document.getElementById('edit-modal').classList.remove('active');
+        }
+
+        function handleEditTagInput(event) {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                const input = event.target;
+                const value = input.value.trim();
+                if (value && !editTags.includes(value)) {
+                    editTags.push(value);
+                    renderEditTags();
+                }
+                input.value = '';
+            }
+        }
+
+        function renderEditTags() {
+            const container = document.getElementById('edit-tags-input');
+            container.innerHTML = '';
+            editTags.forEach((tag, index) => {
+                const tagEl = document.createElement('span');
+                tagEl.className = 'tag';
+                tagEl.innerHTML = `${tag}<button class="tag-remove" onclick="removeEditTag(${index})">&times;</button>`;
+                container.appendChild(tagEl);
+            });
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'tag-input';
+            input.placeholder = '输入标签后按回车';
+            input.onkeydown = handleEditTagInput;
+            container.appendChild(input);
+        }
+
+        function removeEditTag(index) {
+            editTags.splice(index, 1);
+            renderEditTags();
+        }
+
+        function renderAvailableNodes() {
+            const container = document.getElementById('available-nodes');
+            const search = document.getElementById('node-search').value.toLowerCase();
+            
+            let filtered = availableNodes;
+            if (search) {
+                filtered = availableNodes.filter(n => 
+                    (n.nodeName || '').toLowerCase().includes(search) ||
+                    (n.fieldName || '').toLowerCase().includes(search) ||
+                    String(n.nodeId || '').toLowerCase().includes(search)
+                );
+            }
+            
+            document.getElementById('available-count').textContent = `${filtered.length} 个节点`;
+            
+            if (filtered.length === 0) {
+                container.innerHTML = '<div style="text-align:center;padding:20px;color:#808080;">暂无可编辑节点</div>';
+                return;
+            }
+            
+            container.innerHTML = filtered.map((node, index) => `
+                <div class="available-node-item" title="${escapeHtml(buildNodeTooltip(node))}">
+                    <div class="node-info">
+                        <div class="node-info-name">${renderNodeTitle(node)}</div>
+                        <div class="node-info-meta">${escapeHtml(node.fieldName || '')} <span class="badge badge-type">${escapeHtml(node.fieldType || 'STRING')}</span></div>
+                    </div>
+                    <button class="btn btn-sm btn-primary" onclick='addNodeToSelected(${JSON.stringify(String(node.nodeId || ""))}, ${JSON.stringify(String(node.fieldName || ""))})'>添加</button>
+                </div>
+            `).join('');
+        }
+
+        function renderSelectedNodes() {
+            const container = document.getElementById('selected-nodes');
+            document.getElementById('selected-count').textContent = `${selectedNodes.length} 个节点`;
+            
+            if (selectedNodes.length === 0) {
+                container.innerHTML = '<div style="text-align:center;padding:20px;color:#808080;">请从左侧添加节点</div>';
+                return;
+            }
+            
+            container.innerHTML = selectedNodes.map((node, index) => `
+                <div class="selected-node-item">
+                    <div class="selected-node-header" onclick="toggleNodeBody(${index})" title="${escapeHtml(buildNodeTooltip(node))}">
+                        <span class="selected-node-title">${renderNodeTitle(node)}</span>
+                        <button class="btn btn-sm btn-danger" onclick="event.stopPropagation();removeNodeFromSelected(${index})">移除</button>
+                    </div>
+                    <div class="selected-node-body" id="node-body-${index}">
+                        <div class="field-row">
+                            <label>字段名</label>
+                            <span>${escapeHtml(node.fieldName || '')} <span class="badge badge-type">${escapeHtml(node.fieldType || 'STRING')}</span></span>
+                        </div>
+                        <div class="field-row">
+                            <label>节点 ID</label>
+                            <span>${escapeHtml(node.nodeId || '-')}</span>
+                        </div>
+                        <div class="field-row">
+                            <label>显示名</label>
+                            <input type="text" class="form-control" value="${escapeHtml(node.displayName || '')}" 
+                                onchange="updateNodeField(${index}, 'displayName', this.value)">
+                        </div>
+                        <div class="field-row">
+                            <label>描述</label>
+                            <input type="text" class="form-control" value="${escapeHtml(node.description || '')}"
+                                onchange="updateNodeField(${index}, 'description', this.value)">
+                        </div>
+                        <div class="field-row">
+                            <label>默认值</label>
+                            <input type="text" class="form-control" value="${escapeHtml(node.fieldValue ?? '')}"
+                                onchange="updateNodeField(${index}, 'fieldValue', this.value)">
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function addNodeToSelected(nodeId, fieldName) {
+            const index = availableNodes.findIndex(node => node.nodeId === nodeId && node.fieldName === fieldName);
+            if (index === -1) return;
+            const [node] = availableNodes.splice(index, 1);
+            if (!selectedNodes.find(n => n.nodeId === node.nodeId && n.fieldName === node.fieldName)) {
+                selectedNodes.push({...node, selected: true});
+            }
+            renderAvailableNodes();
+            renderSelectedNodes();
+        }
+
+        function removeNodeFromSelected(index) {
+            const [node] = selectedNodes.splice(index, 1);
+            if (node && !availableNodes.find(item => item.nodeId === node.nodeId && item.fieldName === node.fieldName)) {
+                availableNodes.push({...node, selected: false});
+            }
+            availableNodes.sort((left, right) => {
+                if ((left.nodeId || '') !== (right.nodeId || '')) {
+                    return String(left.nodeId || '').localeCompare(String(right.nodeId || ''), undefined, {numeric: true});
+                }
+                return String(left.fieldName || '').localeCompare(String(right.fieldName || ''));
+            });
+            renderAvailableNodes();
+            renderSelectedNodes();
+        }
+
+        function toggleNodeBody(index) {
+            const body = document.getElementById(`node-body-${index}`);
+            body.classList.toggle('expanded');
+        }
+
+        function updateNodeField(index, field, value) {
+            selectedNodes[index][field] = value;
+        }
+
+        async function saveWebApp() {
+            if (!currentWebApp) return;
+            
+            const name = document.getElementById('edit-webapp-name').value.trim();
+            const description = document.getElementById('edit-webapp-description').value.trim();
+            
+            try {
+                const res = await fetch(`/api/v1/webapp/${encodeURIComponent(currentWebApp.webapp_id)}`, {
+                    method: 'PUT',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({
+                        name,
+                        description,
+                        tags: editTags,
+                        nodeInfoList: selectedNodes
+                    })
+                });
+                const result = await res.json();
+                if (result.code === 'OK') {
+                    showToast('保存成功', 'success');
+                    closeEditModal();
+                    loadWebApps();
+                } else {
+                    showToast('保存失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('保存失败: ' + e.message, 'error');
+            }
+        }
+
+        async function publishWebApp() {
+            if (!currentWebApp) return;
+            
+            const name = document.getElementById('edit-webapp-name').value.trim();
+            const description = document.getElementById('edit-webapp-description').value.trim();
+            
+            try {
+                const saveRes = await fetch(`/api/v1/webapp/${encodeURIComponent(currentWebApp.webapp_id)}`, {
+                    method: 'PUT',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({
+                        name,
+                        description,
+                        tags: editTags,
+                        nodeInfoList: selectedNodes
+                    })
+                });
+                const saveResult = await saveRes.json();
+                if (saveResult.code !== 'OK') {
+                    showToast('保存失败: ' + saveResult.message, 'error');
+                    return;
+                }
+                
+                const pubRes = await fetch(`/api/v1/webapp/${encodeURIComponent(currentWebApp.webapp_id)}/publish`, {
+                    method: 'POST',
+                    headers: getAuthHeaders()
+                });
+                const pubResult = await pubRes.json();
+                if (pubResult.code === 'OK') {
+                    showToast('发布成功', 'success');
+                    closeEditModal();
+                    loadWebApps();
+                } else {
+                    showToast('发布失败: ' + pubResult.message, 'error');
+                }
+            } catch (e) {
+                showToast('操作失败: ' + e.message, 'error');
+            }
+        }
+
+        async function editWebApp(webappId) {
+            openEditModal(webappId);
+        }
+
+        async function togglePublish(webappId, isPublished) {
+            const action = isPublished ? 'unpublish' : 'publish';
+            try {
+                const res = await fetch(`/api/v1/webapp/${encodeURIComponent(webappId)}/${action}`, {
+                    method: 'POST',
+                    headers: getAuthHeaders()
+                });
+                const result = await res.json();
+                if (result.code === 'OK') {
+                    showToast(isPublished ? '已取消发布' : '发布成功', 'success');
+                    loadWebApps();
+                } else {
+                    showToast('操作失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('操作失败: ' + e.message, 'error');
+            }
+        }
+
+        async function deleteWebApp(webappId) {
+            if (!confirm('确定要删除此 WebApp 吗？')) return;
+            
+            try {
+                const res = await fetch(`/api/v1/webapp/${encodeURIComponent(webappId)}`, {
+                    method: 'DELETE',
+                    headers: getAuthHeaders()
+                });
+                const result = await res.json();
+                if (result.code === 'OK') {
+                    showToast('删除成功', 'success');
+                    loadWebApps();
+                } else {
+                    showToast('删除失败: ' + result.message, 'error');
+                }
+            } catch (e) {
+                showToast('删除失败: ' + e.message, 'error');
+            }
+        }
+
+        function runWebApp(webappId) {
+            location.href = `/api/v1/webapp/run-page?webapp_id=${encodeURIComponent(webappId)}`;
+        }
+
+        async function bootstrap() {
+            const ready = await loadProfile();
+            if (!ready) {
+                window.location.href = getLoginUrl();
+                return;
+            }
+            workerStatusFilter = normalizeWorkerStatusFilter(localStorage.getItem(WORKER_STATUS_FILTER_KEY) || workerStatusFilter);
+            workerCardMode = normalizeWorkerCardMode(localStorage.getItem(WORKER_CARD_MODE_KEY) || workerCardMode);
+            syncWorkerMonitorControlStates();
+            await loadWebApps();
+            currentManagementPanel = getInitialManagementPanel();
+            await switchManagementPanel(currentManagementPanel, false);
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                if (taskMonitorTimer) {
+                    clearTimeout(taskMonitorTimer);
+                    taskMonitorTimer = null;
+                }
+                if (workerMonitorTimer) {
+                    clearTimeout(workerMonitorTimer);
+                    workerMonitorTimer = null;
+                }
+                return;
+            }
+            if (currentManagementPanel === 'tasks') {
+                loadTasks(true).finally(() => scheduleTaskRefresh());
+                return;
+            }
+            if (workerMonitorVisible) {
+                loadWorkerMonitor(true).finally(() => scheduleWorkerMonitorRefresh());
+            }
+        });
+
+        document.addEventListener('click', (event) => {
+            const statusMenu = document.getElementById('worker-status-menu');
+            if (statusMenu && statusMenu.hasAttribute('open') && !statusMenu.contains(event.target)) {
+                statusMenu.removeAttribute('open');
+            }
+            const modeMenu = document.getElementById('worker-card-mode-menu');
+            if (modeMenu && modeMenu.hasAttribute('open') && !modeMenu.contains(event.target)) {
+                modeMenu.removeAttribute('open');
+            }
+        });
+
+        document.getElementById('auth-action-button')?.addEventListener('click', handleAuthAction);
+
+        bootstrap();
+    </script>
+</body>
+</html>

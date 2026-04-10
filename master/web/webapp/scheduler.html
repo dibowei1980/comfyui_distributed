@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>调度测试台</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1220;
+        --panel: #111b31;
+        --line: #24375f;
+        --text: #dbe8ff;
+        --sub: #9ab2da;
+        --ok: #26c281;
+        --warn: #f4b942;
+        --err: #ff6b6b;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+      }
+      .wrap {
+        max-width: 1440px;
+        margin: 0 auto;
+        padding: 16px;
+        display: grid;
+        gap: 12px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 12px;
+      }
+      .span-12 { grid-column: span 12; }
+      .span-8 { grid-column: span 8; }
+      .span-6 { grid-column: span 6; }
+      .span-4 { grid-column: span 4; }
+      .span-3 { grid-column: span 3; }
+      @media (max-width: 1200px) {
+        .span-8, .span-6, .span-4, .span-3 { grid-column: span 12; }
+      }
+      h1 { margin: 0; font-size: 20px; }
+      h2 { margin: 0 0 10px; font-size: 14px; color: #c6d9ff; }
+      .muted { color: var(--sub); font-size: 12px; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      .stats {
+        display: grid;
+        gap: 8px;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+      }
+      @media (max-width: 1200px) {
+        .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+      .stat {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px;
+        background: rgba(255, 255, 255, 0.02);
+      }
+      .stat .k { font-size: 11px; color: var(--sub); }
+      .stat .v { font-size: 20px; font-weight: 700; margin-top: 4px; }
+      input, textarea, select, button {
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: #0d1830;
+        color: var(--text);
+        padding: 8px;
+      }
+      input, textarea, select { width: 100%; }
+      textarea {
+        min-height: 120px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      }
+      button { cursor: pointer; }
+      button:hover { border-color: #3d5f9b; }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th, td {
+        border-bottom: 1px solid var(--line);
+        padding: 8px 6px;
+        text-align: left;
+        vertical-align: top;
+      }
+      .tag {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+      }
+      .ok { color: var(--ok); border-color: rgba(38,194,129,0.5); }
+      .warn { color: var(--warn); border-color: rgba(244,185,66,0.5); }
+      .err { color: var(--err); border-color: rgba(255,107,107,0.5); }
+      pre {
+        margin: 0;
+        max-height: 340px;
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px;
+        background: #0a152a;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card span-12">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h1>调度测试台</h1>
+            <div class="muted">可直接用于阶段调度联调，后续可扩展为监控管理控制台。</div>
+          </div>
+          <div class="row">
+            <label class="muted">自动刷新(ms)</label>
+            <input id="refreshInterval" type="number" value="3000" style="width:120px;" />
+            <button id="autoBtn" onclick="toggleAuto()">开启自动刷新</button>
+            <button onclick="refreshAll()">立即刷新</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card span-12">
+        <div class="stats">
+          <div class="stat"><div class="k">任务总数</div><div class="v" id="sTotal">0</div></div>
+          <div class="stat"><div class="k">排队中</div><div class="v" id="sPending">0</div></div>
+          <div class="stat"><div class="k">运行中</div><div class="v" id="sRunning">0</div></div>
+          <div class="stat"><div class="k">已完成</div><div class="v" id="sCompleted">0</div></div>
+          <div class="stat"><div class="k">失败/取消</div><div class="v" id="sFailed">0</div></div>
+          <div class="stat"><div class="k">在线 Worker</div><div class="v" id="sOnline">0</div></div>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="card span-4">
+          <h2>任务压测提交</h2>
+          <label class="muted">client_request_id 前缀</label>
+          <input id="reqPrefix" value="sched-ui" />
+          <label class="muted">priority</label>
+          <input id="priority" type="number" value="10" />
+          <label class="muted">提交数量</label>
+          <input id="submitCount" type="number" value="3" />
+          <label class="muted">webapp_id（可空）</label>
+          <input id="webappId" placeholder="wa-demo-1" />
+          <label class="muted">workflow_json</label>
+          <textarea id="workflowJson">
+{ "nodes": [ { "id": 1, "inputs": { "prompt": "scheduler-ui-demo" } } ] }
+          </textarea>
+          <div class="row" style="margin-top:10px;">
+            <button onclick="batchSubmit()">批量提交</button>
+          </div>
+        </div>
+
+        <div class="card span-4">
+          <h2>Worker 调度联调</h2>
+          <label class="muted">worker token</label>
+          <input id="workerToken" placeholder="x-worker-token" />
+          <label class="muted">worker_id</label>
+          <input id="workerId" value="worker-ui-1" />
+          <label class="muted">hostname / ip</label>
+          <div class="row">
+            <input id="hostname" value="host-ui-1" />
+            <input id="ip" value="127.0.0.1" />
+          </div>
+          <label class="muted">max_concurrency</label>
+          <input id="maxConcurrency" type="number" value="1" />
+          <div class="row" style="margin-top:10px;">
+            <button onclick="registerWorker()">注册 Worker</button>
+            <button onclick="pollWorker()">Poll 一次</button>
+          </div>
+          <label class="muted">当前 task_id</label>
+          <input id="activeTaskId" placeholder="从 Poll 自动回填" />
+          <div class="row" style="margin-top:10px;">
+            <button onclick="reportTask('running')">上报 running</button>
+            <button onclick="reportTask('completed')">上报 completed</button>
+            <button onclick="reportTask('failed')">上报 failed</button>
+          </div>
+        </div>
+
+        <div class="card span-4">
+          <h2>任务检索与控制</h2>
+          <label class="muted">task_id</label>
+          <input id="queryTaskId" placeholder="例如 1" />
+          <div class="row" style="margin-top:10px;">
+            <button onclick="queryTask()">查询详情</button>
+            <button onclick="cancelTask()">取消任务</button>
+            <button onclick="queryOutputs()">输出列表</button>
+          </div>
+          <label class="muted" style="margin-top:10px;">最近任务拉取条数</label>
+          <input id="overviewLimit" type="number" value="60" />
+          <div class="row" style="margin-top:10px;">
+            <button onclick="refreshAll()">刷新概览</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="card span-8">
+          <h2>Worker 监控面板</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>worker_id</th>
+                <th>状态</th>
+                <th>并发</th>
+                <th>心跳延迟(s)</th>
+                <th>GPU</th>
+                <th>缓存</th>
+              </tr>
+            </thead>
+            <tbody id="workerRows"></tbody>
+          </table>
+        </div>
+        <div class="card span-4">
+          <h2>请求输出</h2>
+          <pre id="out">准备就绪</pre>
+        </div>
+      </div>
+
+      <div class="card span-12">
+        <h2>最近任务</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>task_id</th>
+              <th>状态</th>
+              <th>优先级</th>
+              <th>webapp_id</th>
+              <th>重试</th>
+              <th>调度尝试</th>
+              <th>创建时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="taskRows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <script>
+      let autoTimer = null;
+      const out = document.getElementById("out");
+      const workerTokenInput = document.getElementById("workerToken");
+      workerTokenInput.value = localStorage.getItem("scheduler_ui_worker_token") || "";
+      workerTokenInput.addEventListener(
+        "input",
+        () => localStorage.setItem("scheduler_ui_worker_token", workerTokenInput.value),
+      );
+
+      function asJsonText(obj) {
+        return JSON.stringify(obj, null, 2);
+      }
+
+      function setOut(title, payload) {
+        out.textContent = title + "\\n\\n" + asJsonText(payload);
+      }
+
+      function formatDateTimeUtc8(value) {
+        if (!value) {
+          return "";
+        }
+        let normalized = String(value).trim();
+        normalized = normalized.replace(" ", "T");
+        const hasTimezone = /([zZ]|[+-]\d{2}:\d{2})$/.test(normalized);
+        if (!hasTimezone) {
+          normalized += "Z";
+        }
+        const date = new Date(normalized);
+        if (Number.isNaN(date.getTime())) {
+          return String(value);
+        }
+        return new Intl.DateTimeFormat("zh-CN", {
+          timeZone: "Asia/Shanghai",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        }).format(date).replace(/\//g, "-");
+      }
+
+      function workerHeaders() {
+        const token = workerTokenInput.value || "";
+        return token ? { "x-worker-token": token } : {};
+      }
+
+      async function requestJson(method, path, body, extraHeaders) {
+        const headers = { "Content-Type": "application/json", ...(extraHeaders || {}) };
+        const init = { method, headers };
+        if (body !== undefined && body !== null) {
+          init.body = JSON.stringify(body);
+        }
+        const res = await fetch(path, init);
+        const text = await res.text();
+        let parsed = {};
+        try {
+          parsed = JSON.parse(text || "{}");
+        } catch {
+          parsed = { raw: text };
+        }
+        return { status: res.status, ok: res.ok, payload: parsed };
+      }
+
+      function statusTag(status) {
+        const s = String(status || "").toLowerCase();
+        const level = s === "completed" || s === "online"
+          ? "ok"
+          : (s === "failed" || s === "cancelled" || s === "offline" ? "err" : "warn");
+        return '<span class="tag ' + level + '">' + s + "</span>";
+      }
+
+      async function refreshAll() {
+        const limit = Math.max(20, Number(document.getElementById("overviewLimit").value || 60));
+        const r = await requestJson("GET", "/api/v1/scheduler/overview?limit=" + encodeURIComponent(String(limit)));
+        setOut("GET /api/v1/scheduler/overview", r);
+        if (!r.ok) {
+          return;
+        }
+        const data = r.payload?.data || {};
+        const summary = data.summary || {};
+        const statuses = summary.task_status_counts || {};
+        document.getElementById("sTotal").textContent = String(summary.total_tasks || 0);
+        document.getElementById("sPending").textContent = String(statuses.pending || 0);
+        document.getElementById("sRunning").textContent = String(
+          (statuses.running || 0) + (statuses.assigned || 0) + (statuses.cancelling || 0),
+        );
+        document.getElementById("sCompleted").textContent = String(statuses.completed || 0);
+        document.getElementById("sFailed").textContent = String((statuses.failed || 0) + (statuses.cancelled || 0));
+        document.getElementById("sOnline").textContent = String(summary.online_workers || 0);
+        renderWorkers(data.workers || []);
+        renderTasks(data.recent_tasks || []);
+      }
+
+      function renderWorkers(items) {
+        const tbody = document.getElementById("workerRows");
+        tbody.innerHTML = "";
+        for (const item of items) {
+          const tr = document.createElement("tr");
+          const gpus = (item.gpus || [])
+            .map(x => "#" + x.gpu_index + " " + x.gpu_name + " " + x.used_memory_mb + "/" + x.total_memory_mb + "MB")
+            .join("<br/>");
+          const cache = "models:" + (item.cache_model_count || 0) + "<br/>bytes:" + (item.cache_total_bytes || 0);
+          tr.innerHTML =
+            "<td>" + (item.worker_id || "") + "</td>" +
+            "<td>" + statusTag(item.status) + "</td>" +
+            "<td>" + (item.current_task_count || 0) + "/" + (item.max_concurrency || 0) + "</td>" +
+            "<td>" + (item.heartbeat_delay_sec ?? "") + "</td>" +
+            "<td>" + (gpus || "-") + "</td>" +
+            "<td>" + cache + "</td>";
+          tbody.appendChild(tr);
+        }
+      }
+
+      function renderTasks(items) {
+        const tbody = document.getElementById("taskRows");
+        tbody.innerHTML = "";
+        for (const item of items) {
+          const taskId = item.task_id || "";
+          const tr = document.createElement("tr");
+          tr.innerHTML =
+            "<td>" + taskId + "</td>" +
+            "<td>" + statusTag(item.status) + "</td>" +
+            "<td>" + (item.priority || 0) + "</td>" +
+            "<td>" + (item.webapp_id || "-") + "</td>" +
+            "<td>" + (item.retry_count || 0) + "/" + (item.max_retries || 0) + "</td>" +
+            "<td>" + (item.schedule_attempt || 0) + "</td>" +
+            "<td>" + formatDateTimeUtc8(item.created_at) + "</td>" +
+            "<td>" +
+              '<button onclick="fastQueryTask(\\'' + taskId + '\\')">详情</button> ' +
+              '<button onclick="fastCancelTask(\\'' + taskId + '\\')">取消</button>' +
+            "</td>";
+          tbody.appendChild(tr);
+        }
+      }
+
+      async function batchSubmit() {
+        const prefix = (document.getElementById("reqPrefix").value || "sched-ui").trim();
+        const priority = Number(document.getElementById("priority").value || 0);
+        const submitCount = Math.max(1, Number(document.getElementById("submitCount").value || 1));
+        const webappId = (document.getElementById("webappId").value || "").trim();
+        let workflow = {};
+        try {
+          workflow = JSON.parse(document.getElementById("workflowJson").value || "{}");
+        } catch (e) {
+          setOut("workflow_json 解析失败", { error: String(e) });
+          return;
+        }
+        const results = [];
+        for (let i = 0; i < submitCount; i += 1) {
+          const payload = {
+            client_request_id: prefix + "-" + Date.now() + "-" + i,
+            priority: priority,
+            workflow_json: workflow
+          };
+          if (webappId) {
+            payload.webapp_id = webappId;
+          }
+          const r = await requestJson("POST", "/api/v1/task", payload);
+          results.push(r);
+        }
+        setOut("批量提交结果", { count: submitCount, results: results.map(x => x.payload) });
+        await refreshAll();
+      }
+
+      async function registerWorker() {
+        const payload = {
+          worker_id: document.getElementById("workerId").value,
+          hostname: document.getElementById("hostname").value,
+          ip: document.getElementById("ip").value,
+          max_concurrency: Number(document.getElementById("maxConcurrency").value || 1),
+          gpus: [],
+        };
+        const r = await requestJson("POST", "/internal/v1/worker/register", payload, workerHeaders());
+        setOut("POST /internal/v1/worker/register", r);
+        await refreshAll();
+      }
+
+      async function pollWorker() {
+        const payload = { worker_id: document.getElementById("workerId").value };
+        const r = await requestJson("POST", "/internal/v1/worker/poll", payload, workerHeaders());
+        setOut("POST /internal/v1/worker/poll", r);
+        const taskId = r.payload?.data?.task?.task_id;
+        if (taskId) {
+          document.getElementById("activeTaskId").value = taskId;
+          document.getElementById("queryTaskId").value = taskId;
+        }
+        await refreshAll();
+      }
+
+      async function reportTask(status) {
+        const taskId = document.getElementById("activeTaskId").value || document.getElementById("queryTaskId").value;
+        if (!taskId) {
+          setOut("缺少 task_id", {});
+          return;
+        }
+        const payload = {
+          worker_id: document.getElementById("workerId").value,
+          status: status,
+          progress: status === "running" ? 15 : (status === "completed" ? 100 : 0),
+          outputs: status === "completed" ? [] : null,
+          error_code: status === "failed" ? "UI_TEST_FAILED" : null,
+          error_message: status === "failed" ? "failed from scheduler ui" : null,
+          node_errors: null,
+        };
+        const r = await requestJson(
+          "POST",
+          "/internal/v1/worker/task/" + encodeURIComponent(taskId) + "/report",
+          payload,
+          workerHeaders(),
+        );
+        setOut("POST /internal/v1/worker/task/" + taskId + "/report", r);
+        await refreshAll();
+      }
+
+      async function queryTask() {
+        const taskId = document.getElementById("queryTaskId").value;
+        if (!taskId) {
+          setOut("缺少 task_id", {});
+          return;
+        }
+        const r = await requestJson("GET", "/api/v1/task/" + encodeURIComponent(taskId));
+        setOut("GET /api/v1/task/" + taskId, r);
+      }
+
+      async function queryOutputs() {
+        const taskId = document.getElementById("queryTaskId").value;
+        if (!taskId) {
+          setOut("缺少 task_id", {});
+          return;
+        }
+        const r = await requestJson("GET", "/api/v1/task/" + encodeURIComponent(taskId) + "/outputs");
+        setOut("GET /api/v1/task/" + taskId + "/outputs", r);
+      }
+
+      async function cancelTask() {
+        const taskId = document.getElementById("queryTaskId").value;
+        if (!taskId) {
+          setOut("缺少 task_id", {});
+          return;
+        }
+        const r = await requestJson("POST", "/api/v1/task/" + encodeURIComponent(taskId) + "/cancel", {});
+        setOut("POST /api/v1/task/" + taskId + "/cancel", r);
+        await refreshAll();
+      }
+
+      async function fastQueryTask(taskId) {
+        document.getElementById("queryTaskId").value = taskId;
+        await queryTask();
+      }
+
+      async function fastCancelTask(taskId) {
+        document.getElementById("queryTaskId").value = taskId;
+        await cancelTask();
+      }
+
+      function toggleAuto() {
+        const btn = document.getElementById("autoBtn");
+        if (autoTimer) {
+          clearInterval(autoTimer);
+          autoTimer = null;
+          btn.textContent = "开启自动刷新";
+          return;
+        }
+        const interval = Math.max(1000, Number(document.getElementById("refreshInterval").value || 3000));
+        autoTimer = setInterval(refreshAll, interval);
+        btn.textContent = "关闭自动刷新";
+      }
+
+      refreshAll();
+    </script>
+  </body>
+</html>
