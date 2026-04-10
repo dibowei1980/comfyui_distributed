@@ -101,6 +101,7 @@ logs/
 # Local configuration
 .env
 .env_worker
+.env_master_pro
 .env_pro
 .env_worker_pro
 
