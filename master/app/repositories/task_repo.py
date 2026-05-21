@@ -1,3 +1,4 @@
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -9,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from master.app.models.entities import SchedulingLog, Task, Worker, WorkerGPU, WorkerModelCache, WorkerWebappHeat
+from master.app.services.model_metadata_service import ModelMetadataService
 from master.app.services.vram_estimator import VramEstimator
 from shared.config import get_settings
 from shared.monotonic import get_assigned_task_tracker, get_task_timeout_tracker
@@ -244,7 +246,7 @@ class TaskRepository:
                           AND COALESCE(sg.total_memory_mb, 0) > 0
                           AND COALESCE(sg.updated_at, sg.normal_since, sg.overload_since) IS NOT NULL
                           AND COALESCE(sg.updated_at, sg.normal_since, sg.overload_since) >= :stale_after
-                          AND COALESCE(sg.is_normal, 0) = 1
+                          AND sg.is_normal IS TRUE
                     )
                   )
                   AND (
@@ -265,7 +267,7 @@ class TaskRepository:
                               AND COALESCE(og.total_memory_mb, 0) > 0
                               AND COALESCE(og.updated_at, og.normal_since, og.overload_since) IS NOT NULL
                               AND COALESCE(og.updated_at, og.normal_since, og.overload_since) >= :stale_after
-                              AND COALESCE(og.is_normal, 0) = 1
+                              AND og.is_normal IS TRUE
                           )
                           AND (
                             (
@@ -287,7 +289,7 @@ class TaskRepository:
                   )
                 ORDER BY t.priority DESC, COALESCE(sh.heat_score, 0) DESC, t.created_at ASC
                 LIMIT 1
-                FOR UPDATE SKIP LOCKED
+                FOR UPDATE OF t SKIP LOCKED
             ),
             assign_task AS (
                 UPDATE tasks
@@ -347,15 +349,8 @@ class TaskRepository:
         return task
 
     def _extract_required_models_from_workflow(self, workflow_json: dict) -> list[str]:
-        values = workflow_json.get("required_models")
-        if not isinstance(values, list):
-            return []
-        result: list[str] = []
-        for item in values:
-            text_value = str(item).strip()
-            if text_value:
-                result.append(text_value)
-        return result
+        model_service = ModelMetadataService(self.db)
+        return model_service.resolve_required_models(workflow_json)
 
     def _cache_affinity_score(self, worker_row_id: int, task: Task) -> float:
         raw = task.required_models
@@ -381,11 +376,20 @@ class TaskRepository:
                 select(WorkerModelCache).where(
                     WorkerModelCache.worker_id == worker_row_id,
                     WorkerModelCache.status.in_(["ready", "hit"]),
-                    WorkerModelCache.updated_at >= threshold,
                 )
             )
         )
-        cached = {str(item.model_key) for item in rows if item.model_key}
+        cached = set()
+        for item in rows:
+            if not item.model_key:
+                continue
+            item_updated = item.updated_at
+            if item_updated is not None:
+                if item_updated.tzinfo is None:
+                    item_updated = item_updated.replace(tzinfo=dt.timezone.utc)
+                if item_updated < threshold:
+                    continue
+            cached.add(str(item.model_key))
         if not cached:
             return 0.0
         ratio = len(required.intersection(cached)) / len(required)
@@ -840,6 +844,7 @@ class TaskRepository:
                 select(
                     WorkerGPU.total_memory_mb,
                     WorkerGPU.is_normal,
+                    WorkerGPU.is_overloaded,
                     WorkerGPU.updated_at,
                     WorkerGPU.normal_since,
                     WorkerGPU.overload_since,
@@ -850,21 +855,26 @@ class TaskRepository:
             return False
         now = now_utc()
         stale_seconds = int(self.settings.scheduling.GPU_STATE_STALE_SEC)
+        has_valid_gpu = False
         for row in rows:
             total_memory_mb = int(row[0] or 0)
             is_normal = bool(row[1])
-            updated_at = ensure_utc8(row[2]) if row[2] is not None else None
-            normal_since = ensure_utc8(row[3]) if row[3] is not None else None
-            overload_since = ensure_utc8(row[4]) if row[4] is not None else None
+            is_overloaded = bool(row[2])
+            updated_at = ensure_utc8(row[3]) if row[3] is not None else None
+            normal_since = ensure_utc8(row[4]) if row[4] is not None else None
+            overload_since = ensure_utc8(row[5]) if row[5] is not None else None
             freshness_candidates = [item for item in (updated_at, normal_since, overload_since) if item is not None]
             freshness_at = max(freshness_candidates) if freshness_candidates else None
             if total_memory_mb <= 0:
                 continue
             if freshness_at is None or (now - freshness_at).total_seconds() > stale_seconds:
                 continue
+            has_valid_gpu = True
             if is_normal:
                 return True
-        return False
+            if not is_overloaded:
+                return True
+        return has_valid_gpu
 
     def _worker_can_run_task(self, worker_row_id: int, task: Task) -> bool:
         if not task.webapp_id:

@@ -45,15 +45,15 @@ class PreheatService:
 
     def report(self, plan_id: str, success: bool, detail: str | None) -> dict:
         row = self.repo.insert_report(plan_id=plan_id, success=success, detail=detail)
-        self.logger.info(
-            "preheat report",
-            extra={
-                "event": "preheat_report",
-                "plan_id": plan_id,
-                "success": bool(success),
-                "detail": detail,
-            },
-        )
+        # self.logger.info(
+        #     "preheat report",
+        #     extra={
+        #         "event": "preheat_report",
+        #         "plan_id": plan_id,
+        #         "success": bool(success),
+        #         "detail": detail,
+        #     },
+        # )
         return {"accepted": True, "plan_id": row.plan_id, "reported_at": isoformat_utc8(row.reported_at)}
 
     def list_reports(

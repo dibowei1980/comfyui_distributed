@@ -12,7 +12,7 @@ def upgrade() -> None:
     op.add_column("webapp_workflows", sa.Column("published_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("webapp_workflows", sa.Column("published_by_user_id", sa.String(length=64), nullable=True))
     op.add_column("webapp_workflows", sa.Column("published_by_username", sa.String(length=128), nullable=True))
-    op.execute("UPDATE webapp_workflows SET is_published = 0 WHERE is_published IS NULL")
+    op.execute("UPDATE webapp_workflows SET is_published = FALSE WHERE is_published IS NULL")
     op.alter_column("webapp_workflows", "is_published", nullable=False)
     op.create_index("ix_webapp_workflows_is_published", "webapp_workflows", ["is_published"], unique=False)
     op.create_index(

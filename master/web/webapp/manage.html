@@ -409,25 +409,24 @@
         }
         .task-batch-actions {
             display: none;
+            align-items: center;
             gap: 8px;
             margin-left: 16px;
             padding-left: 16px;
             border-left: 1px solid rgba(255, 255, 255, 0.2);
         }
-        .task-batch-actions.visible { display: flex; }
-        .task-checkbox {
+        .task-batch-actions.visible {
+            display: flex;
+        }
+        .task-item-checkbox {
+            display: none;
             width: 18px;
             height: 18px;
             cursor: pointer;
             accent-color: #667eea;
         }
-        .task-item-row { display: flex; align-items: flex-start; gap: 12px; }
-        .task-item-content { flex: 1; }
-        .select-all-checkbox {
-            width: 18px;
-            height: 18px;
-            cursor: pointer;
-            accent-color: #667eea;
+        .task-item-checkbox.visible {
+            display: inline-block;
         }
         .task-list-panel {
             background: rgba(255, 255, 255, 0.05);
@@ -991,9 +990,11 @@
             <div class="header-actions">
                 <button id="auth-action-button" type="button" class="btn btn-secondary">登录</button>
                 <a id="comfyui-entry-button" href="__COMFY_WEBAPP_URL__" target="_blank" class="btn btn-secondary" hidden>ComfyUI</a>
+                <a id="model-management-link" href="/api/v1/webapp/models-page" class="btn btn-secondary" style="display:none;">📦 模型管理</a>
                 <button id="publish-management-toggle" type="button" class="btn btn-secondary panel-toggle" onclick="switchManagementPanel('publish')">发布管理</button>
                 <button id="task-management-toggle" type="button" class="btn btn-secondary panel-toggle" onclick="switchManagementPanel('tasks')">任务管理</button>
                 <button id="worker-monitor-toggle" type="button" class="btn btn-secondary panel-toggle" onclick="switchManagementPanel('workers')">节点管理</button>
+                <button id="api-token-toggle" type="button" class="btn btn-secondary panel-toggle" onclick="switchManagementPanel('tokens')">API Token</button>
             </div>
         </div>
 
@@ -1114,19 +1115,14 @@
                     <div class="task-panel-search-actions">
                         <input type="text" id="task-filter-search" placeholder="任务 ID / WebApp / Worker" onkeydown="handlePanelSearchKeydown(event, 'tasks')">
                         <button type="button" class="btn btn-secondary" onclick="applyTaskSearch()">搜索</button>
+                        <button type="button" class="btn btn-secondary" id="task-batch-toggle" onclick="toggleBatchMode()">管理</button>
                     </div>
                 </div>
-                <div class="task-panel-filter-group">
-                    <button type="button" class="btn btn-secondary" id="task-batch-toggle" onclick="toggleTaskBatchMode()">批处理管理</button>
-                </div>
                 <div class="task-batch-actions" id="task-batch-actions">
-                    <label style="display: flex; align-items: center; gap: 4px; cursor: pointer;">
-                        <input type="checkbox" id="task-select-all-checkbox" class="select-all-checkbox" onchange="toggleTaskSelectAll()">
-                        全选
-                    </label>
-                    <button type="button" class="btn btn-sm btn-secondary" onclick="invertTaskSelection()">反选</button>
-                    <button type="button" class="btn btn-sm btn-danger" onclick="batchDeleteTasks()">删除</button>
-                    <button type="button" class="btn btn-sm btn-success" onclick="batchDownloadTaskOutputs()">下载</button>
+                    <button type="button" class="btn btn-secondary" onclick="batchDeleteTasks()">删除</button>
+                    <button type="button" class="btn btn-secondary" onclick="batchDownloadTasks()">下载</button>
+                    <button type="button" class="btn btn-secondary" onclick="selectAllTasks()">全选</button>
+                    <button type="button" class="btn btn-secondary" onclick="invertSelectTasks()">反选</button>
                 </div>
             </div>
 
@@ -1136,6 +1132,33 @@
                 <div class="empty-state">
                     <div class="empty-state-icon">📭</div>
                     <p>暂无任务</p>
+                </div>
+            </div>
+        </div>
+
+        <div id="api-token-panel" class="page-panel" hidden>
+            <div class="stats-bar task-panel-stats">
+                <div class="stat-card">
+                    <div class="value" id="token-stat-total">0</div>
+                    <div class="label">总数</div>
+                </div>
+                <div class="stat-card completed">
+                    <div class="value" id="token-stat-active">0</div>
+                    <div class="label">活跃</div>
+                </div>
+                <div class="stat-card failed">
+                    <div class="value" id="token-stat-inactive">0</div>
+                    <div class="label">已停用</div>
+                </div>
+            </div>
+            <div class="task-panel-filters">
+                <button class="btn btn-primary" type="button" onclick="createApiToken()">+ 创建 Token</button>
+                <button class="btn btn-secondary" type="button" onclick="loadApiTokens()">刷新</button>
+            </div>
+            <div class="task-list-panel" id="api-token-list-panel">
+                <div class="empty-state">
+                    <div class="empty-state-icon">🔑</div>
+                    <p>暂无 API Token</p>
                 </div>
             </div>
         </div>
@@ -1279,7 +1302,6 @@
         let taskRecords = [];
         let taskMonitorTimer = null;
         let taskPanelLoaded = false;
-        let taskBatchMode = false;
         let workerSearchKeyword = '';
         let workerStatusFilter = 'online';
         let workerCardMode = 'compact';
@@ -1352,6 +1374,41 @@
                 second: '2-digit',
                 hour12: false
             }).format(date).replace(/\//g, '-');
+        }
+
+        function formatTaskDuration(task) {
+            const status = String(task.status || '').trim().toLowerCase();
+            if (status === 'pending') return '-';
+            let startTime = task.started_at;
+            if (!startTime && task.assigned_at) {
+                startTime = task.assigned_at;
+            }
+            if (!startTime) return '-';
+            let normalizedStart = String(startTime).trim().replace(' ', 'T');
+            const hasTimezoneStart = /([zZ]|[+-]\d{2}:\d{2})$/.test(normalizedStart);
+            if (!hasTimezoneStart) {
+                normalizedStart += 'Z';
+            }
+            const startDate = new Date(normalizedStart);
+            let endDate;
+            if (task.completed_at) {
+                let normalizedEnd = String(task.completed_at).trim().replace(' ', 'T');
+                const hasTimezoneEnd = /([zZ]|[+-]\d{2}:\d{2})$/.test(normalizedEnd);
+                if (!hasTimezoneEnd) {
+                    normalizedEnd += 'Z';
+                }
+                endDate = new Date(normalizedEnd);
+            } else if (status === 'running' || status === 'assigned') {
+                endDate = new Date();
+            } else {
+                return '-';
+            }
+            const durationMs = endDate.getTime() - startDate.getTime();
+            if (durationMs < 0) return '-';
+            const totalSeconds = Math.floor(durationMs / 1000);
+            const minutes = Math.floor(totalSeconds / 60);
+            const seconds = totalSeconds % 60;
+            return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
         }
 
         function formatNodeValue(value) {
@@ -1503,10 +1560,16 @@
 
         function syncUserMenuAuthState() {
             const authActionButton = document.getElementById('auth-action-button');
+            const modelManagementLink = document.getElementById('model-management-link');
             const loggedIn = Boolean(profile);
             if (authActionButton) {
                 const username = profile?.username || profile?.user_id || '用户';
                 authActionButton.textContent = loggedIn ? `退出 ${username}` : '登录';
+            }
+            if (modelManagementLink) {
+                const permissions = profile?.permissions || [];
+                const hasPermission = permissions.includes('comfy_master:create') || permissions.includes('admin');
+                modelManagementLink.style.display = hasPermission ? 'inline-flex' : 'none';
             }
         }
 
@@ -1531,15 +1594,12 @@
                 );
                 profile = resolvedProfile;
                 syncUserMenuAuthState();
-                if (!profile) {
-                    return false;
-                }
                 return true;
             } catch (e) {
                 console.error('Load profile error:', e);
                 profile = null;
                 syncUserMenuAuthState();
-                return false;
+                return true;
             }
         }
 
@@ -1675,6 +1735,17 @@
 
         function formatMemoryGb(memoryMb) {
             return `${(Number(memoryMb || 0) / 1024).toFixed(1)}GB`;
+        }
+
+        function formatInputDeliveryMode(mode) {
+            if (!mode) return '未设置';
+            const modeMap = {
+                'path_mount': '共享挂载',
+                'nodeinfo_base64': 'Base64内联',
+                'shared': '共享挂载',
+                'local': '本地缓存'
+            };
+            return modeMap[mode] || mode;
         }
 
         function getWorkerTotalMemoryMb(worker) {
@@ -1870,18 +1941,24 @@
         function syncManagementPanel() {
             const publishPanel = document.getElementById('publish-management-panel');
             const taskPanel = document.getElementById('task-management-panel');
+            const tokenPanel = document.getElementById('api-token-panel');
             const taskButton = document.getElementById('task-management-toggle');
             const publishButton = document.getElementById('publish-management-toggle');
+            const tokenButton = document.getElementById('api-token-toggle');
             const createButton = document.getElementById('create-webapp-button');
             const comfyButton = document.getElementById('comfyui-entry-button');
             const publishVisible = currentManagementPanel === 'publish';
             const taskVisible = currentManagementPanel === 'tasks';
+            const tokenVisible = currentManagementPanel === 'tokens';
             publishPanel.hidden = !publishVisible;
             taskPanel.hidden = !taskVisible;
+            tokenPanel.hidden = !tokenVisible;
             publishButton.classList.toggle('active', publishVisible);
             taskButton.classList.toggle('active', taskVisible);
+            tokenButton.classList.toggle('active', tokenVisible);
             publishButton.setAttribute('aria-pressed', String(publishVisible));
             taskButton.setAttribute('aria-pressed', String(taskVisible));
+            tokenButton.setAttribute('aria-pressed', String(tokenVisible));
             createButton.hidden = !publishVisible || !canCreateWebapps();
             if (comfyButton) {
                 comfyButton.hidden = !canCreateWebapps();
@@ -1938,6 +2015,8 @@
                         <div class="worker-meta-row"><span>最后运行 Webapp</span><span title="${escapeHtml(worker.last_webapp_id || '-')}">${escapeHtml(worker.last_webapp_name || worker.last_webapp_id || '-')}</span></div>
                         <div class="worker-meta-row"><span>心跳</span><span>${formatRelativeSeconds(worker.heartbeat_delay_sec)}</span></div>
                         <div class="worker-meta-row"><span>GPU 总显存</span><span>${formatMemoryGb(getWorkerTotalMemoryMb(worker))}</span></div>
+                        <div class="worker-meta-row"><span>输入模式</span><span>${formatInputDeliveryMode(worker.input_delivery_mode)}</span></div>
+                        <div class="worker-meta-row"><span>模型存储</span><span>${formatInputDeliveryMode(worker.model_delivery_mode)}</span></div>
                         <div class="worker-gpu-list">
                             ${(Array.isArray(worker.gpus) && worker.gpus.length)
                                 ? worker.gpus.map(gpu => {
@@ -2093,48 +2172,42 @@
                 const statusClass = getTaskStatusClass(task.status);
                 const workerText = task.assigned_worker_id ? `Worker ${escapeHtml(task.assigned_worker_id)}` : '未分配';
                 const failureMessage = resolveTaskFailureMessage(task);
-                const normalizedStatus = normalizeTaskStatus(task.status);
-                const canDelete = ['completed', 'failed', 'cancelled'].includes(normalizedStatus);
-                const checkboxHtml = taskBatchMode
-                    ? `<input type="checkbox" class="task-checkbox" data-task-id="${escapeHtml(task.task_id)}" data-task-status="${escapeHtml(normalizedStatus)}" onchange="updateTaskBatchActions()">`
-                    : '';
                 return `
                     <div class="task-item-card">
-                        <div class="task-item-row">
-                            ${checkboxHtml}
-                            <div class="task-item-content">
-                                <div class="task-item-header">
-                                    <div>
-                                        <div class="task-item-name">${escapeHtml(task.webapp_name || task.webapp_id || '未命名任务')}</div>
-                                        <div class="task-item-id">任务 ID: ${escapeHtml(task.task_id || '-')}</div>
-                                    </div>
-                                    <span class="task-status-badge task-status-${statusClass}">${escapeHtml(getTaskStatusLabel(task.status))}</span>
-                                </div>
-                                <div class="task-item-meta">
-                                    <span>节点: ${workerText}</span>
-                                    <span>创建时间: ${escapeHtml(formatDateTimeUtc8(task.created_at))}</span>
-                                    <span>优先级: ${escapeHtml(task.priority ?? 0)}</span>
-                                    <span>重试: ${escapeHtml(task.retry_count ?? 0)}/${escapeHtml(task.max_retries ?? 0)}</span>
-                                </div>
-                                <div class="task-progress-bar">
-                                    <div class="task-progress-fill" style="width: ${progressPercent}%;"></div>
-                                </div>
-                                <div class="task-item-meta">
-                                    <span>进度: ${progressPercent}%</span>
-                                    <span>调度次数: ${escapeHtml(task.schedule_attempt ?? 0)}</span>
-                                </div>
-                                ${renderTaskFailureDetails(task)}
-                                <div class="task-item-actions">
-                                    ${['pending', 'running', 'assigned'].includes(normalizedStatus)
-                                        ? `<button class="btn btn-sm btn-danger" type="button" onclick="cancelTask('${escapeHtml(task.task_id)}')">取消</button>` : ''}
-                                    ${normalizedStatus === 'completed'
-                                        ? `<button class="btn btn-sm btn-success" type="button" onclick="downloadTaskOutputs('${escapeHtml(task.task_id)}')">下载</button>` : ''}
-                                    ${failureMessage
-                                        ? `<button class="btn btn-sm btn-secondary" type="button" onclick="viewTaskError('${escapeHtml(task.task_id)}')">查看错误</button>` : ''}
-                                    ${canDelete
-                                        ? `<button class="btn btn-sm btn-danger" type="button" onclick="deleteTask('${escapeHtml(task.task_id)}')">删除</button>` : ''}
+                        <div class="task-item-header">
+                            <div style="display: flex; align-items: flex-start; gap: 12px;">
+                                <input type="checkbox" class="task-item-checkbox" data-task-id="${escapeHtml(task.task_id)}" onchange="toggleTaskSelection('${escapeHtml(task.task_id)}', this.checked)">
+                                <div>
+                                    <div class="task-item-name">${escapeHtml(task.webapp_name || task.webapp_id || '未命名任务')}</div>
+                                    <div class="task-item-id">任务 ID: ${escapeHtml(task.task_id || '-')}</div>
                                 </div>
                             </div>
+                            <span class="task-status-badge task-status-${statusClass}">${escapeHtml(getTaskStatusLabel(task.status))}</span>
+                        </div>
+                        <div class="task-item-meta">
+                            <span>节点: ${workerText}</span>
+                            <span>创建时间: ${escapeHtml(formatDateTimeUtc8(task.created_at))}</span>
+                            <span>运行时长: ${escapeHtml(formatTaskDuration(task))}</span>
+                            <span>优先级: ${escapeHtml(task.priority ?? 0)}</span>
+                            <span>重试: ${escapeHtml(task.retry_count ?? 0)}/${escapeHtml(task.max_retries ?? 0)}</span>
+                        </div>
+                        <div class="task-progress-bar">
+                            <div class="task-progress-fill" style="width: ${progressPercent}%;"></div>
+                        </div>
+                        <div class="task-item-meta">
+                            <span>进度: ${progressPercent}%</span>
+                            <span>调度次数: ${escapeHtml(task.schedule_attempt ?? 0)}</span>
+                        </div>
+                        ${renderTaskFailureDetails(task)}
+                        <div class="task-item-actions">
+                            ${['pending', 'running', 'assigned'].includes(normalizeTaskStatus(task.status))
+                                ? `<button class="btn btn-sm btn-danger" type="button" onclick="cancelTask('${escapeHtml(task.task_id)}')">取消</button>` : ''}
+                            ${normalizeTaskStatus(task.status) === 'completed'
+                                ? `<button class="btn btn-sm btn-success" type="button" onclick="downloadTaskOutputs('${escapeHtml(task.task_id)}')">下载</button>` : ''}
+                            ${failureMessage
+                                ? `<button class="btn btn-sm btn-secondary" type="button" onclick="viewTaskError('${escapeHtml(task.task_id)}')">查看错误</button>` : ''}
+                            ${['failed', 'cancelled'].includes(normalizeTaskStatus(task.status))
+                                ? `<button class="btn btn-sm btn-danger" type="button" onclick="deleteTask('${escapeHtml(task.task_id)}')">删除</button>` : ''}
                         </div>
                     </div>
                 `;
@@ -2157,15 +2230,6 @@
         async function loadTasks(silent = false) {
             try {
                 const res = await fetch('/api/v1/tasks?page=1&page_size=100&since_days=15', { headers: getAuthHeaders() });
-                if (res.status === 401) {
-                    if (!silent) {
-                        showToast('请先登录', 'error');
-                        setTimeout(() => {
-                            window.location.href = getLoginUrl();
-                        }, 1000);
-                    }
-                    return;
-                }
                 if (!res.ok) {
                     throw new Error(`HTTP ${res.status}`);
                 }
@@ -2177,6 +2241,10 @@
                 taskPanelLoaded = true;
                 updateTaskStats(taskRecords);
                 renderTasks();
+                if (batchMode) {
+                    const checkboxes = document.querySelectorAll('.task-item-checkbox');
+                    checkboxes.forEach(cb => cb.classList.add('visible'));
+                }
             } catch (e) {
                 if (!silent) {
                     showToast('加载任务失败: ' + e.message, 'error');
@@ -2185,12 +2253,22 @@
         }
 
         function applyTaskFilters() {
+            selectedTaskIds.clear();
             renderTasks();
+            if (batchMode) {
+                const checkboxes = document.querySelectorAll('.task-item-checkbox');
+                checkboxes.forEach(cb => cb.classList.add('visible'));
+            }
         }
 
         function applyTaskSearch() {
+            selectedTaskIds.clear();
             taskSearchKeyword = document.getElementById('task-filter-search').value.trim();
             renderTasks();
+            if (batchMode) {
+                const checkboxes = document.querySelectorAll('.task-item-checkbox');
+                checkboxes.forEach(cb => cb.classList.add('visible'));
+            }
         }
 
         function refreshTasks() {
@@ -2238,123 +2316,6 @@
             }
         }
 
-        function updateTaskBatchActions() {
-            const checkboxes = document.querySelectorAll('.task-checkbox:checked');
-            const batchActions = document.getElementById('task-batch-actions');
-            const selectAllCheckbox = document.getElementById('task-select-all-checkbox');
-            const allCheckboxes = document.querySelectorAll('.task-checkbox');
-            if (taskBatchMode) {
-                batchActions.classList.add('visible');
-                selectAllCheckbox.checked = allCheckboxes.length > 0 && checkboxes.length === allCheckboxes.length;
-            } else {
-                batchActions.classList.remove('visible');
-            }
-        }
-
-        function toggleTaskBatchMode() {
-            taskBatchMode = !taskBatchMode;
-            const toggleBtn = document.getElementById('task-batch-toggle');
-            const batchActions = document.getElementById('task-batch-actions');
-            const selectAllCheckbox = document.getElementById('task-select-all-checkbox');
-            if (taskBatchMode) {
-                toggleBtn.textContent = '取消批处理';
-                toggleBtn.classList.add('btn-danger');
-                toggleBtn.classList.remove('btn-secondary');
-            } else {
-                toggleBtn.textContent = '批处理管理';
-                toggleBtn.classList.remove('btn-danger');
-                toggleBtn.classList.add('btn-secondary');
-                selectAllCheckbox.checked = false;
-            }
-            renderTasks();
-            updateTaskBatchActions();
-        }
-
-        function toggleTaskSelectAll() {
-            const selectAllCheckbox = document.getElementById('task-select-all-checkbox');
-            const checkboxes = document.querySelectorAll('.task-checkbox');
-            checkboxes.forEach(cb => cb.checked = selectAllCheckbox.checked);
-            updateTaskBatchActions();
-        }
-
-        function invertTaskSelection() {
-            const checkboxes = document.querySelectorAll('.task-checkbox');
-            checkboxes.forEach(cb => cb.checked = !cb.checked);
-            updateTaskBatchActions();
-        }
-
-        function getSelectedTaskIds() {
-            const checkboxes = document.querySelectorAll('.task-checkbox:checked');
-            return Array.from(checkboxes).map(cb => parseInt(cb.dataset.taskId));
-        }
-
-        async function batchDeleteTasks() {
-            const taskIds = getSelectedTaskIds();
-            if (taskIds.length === 0) {
-                showToast('请先选择要删除的任务', 'error');
-                return;
-            }
-            if (!confirm(`确定要删除选中的 ${taskIds.length} 个任务吗？`)) {
-                return;
-            }
-            try {
-                const res = await fetch('/api/v1/tasks/batch-delete', {
-                    method: 'POST',
-                    headers: getAuthHeaders(),
-                    body: JSON.stringify({ task_ids: taskIds })
-                });
-                const result = await res.json();
-                if (result.code === 'OK') {
-                    const data = result.data || {};
-                    const deleted = data.deleted || [];
-                    const failed = data.failed || [];
-                    if (failed.length === 0) {
-                        showToast(`成功删除 ${deleted.length} 个任务`, 'success');
-                    } else {
-                        showToast(`删除 ${deleted.length} 个任务，${failed.length} 个失败`, 'error');
-                    }
-                    await loadTasks();
-                } else {
-                    showToast('批量删除失败: ' + result.message, 'error');
-                }
-            } catch (e) {
-                showToast('批量删除失败: ' + e.message, 'error');
-            }
-        }
-
-        async function batchDownloadTaskOutputs() {
-            const taskIds = getSelectedTaskIds();
-            if (taskIds.length === 0) {
-                showToast('请先选择要下载的任务', 'error');
-                return;
-            }
-            try {
-                showToast('正在打包下载...', 'success');
-                const res = await fetch('/api/v1/tasks/batch-download', {
-                    method: 'POST',
-                    headers: getAuthHeaders(),
-                    body: JSON.stringify({ task_ids: taskIds })
-                });
-                if (!res.ok) {
-                    const result = await res.json();
-                    showToast('批量下载失败: ' + (result.message || '请求失败'), 'error');
-                    return;
-                }
-                const blob = await res.blob();
-                const url = window.URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = 'tasks_outputs.zip';
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                window.URL.revokeObjectURL(url);
-                showToast('下载完成', 'success');
-            } catch (e) {
-                showToast('批量下载失败: ' + e.message, 'error');
-            }
-        }
-
         async function downloadTaskOutputs(taskId) {
             if (!taskId) {
                 return;
@@ -2377,6 +2338,122 @@
             } catch (e) {
                 showToast('下载失败: ' + e.message, 'error');
             }
+        }
+
+        let batchMode = false;
+        let selectedTaskIds = new Set();
+
+        function toggleBatchMode() {
+            batchMode = !batchMode;
+            selectedTaskIds.clear();
+            const toggleBtn = document.getElementById('task-batch-toggle');
+            const batchActions = document.getElementById('task-batch-actions');
+            const checkboxes = document.querySelectorAll('.task-item-checkbox');
+            if (batchMode) {
+                toggleBtn.textContent = '取消管理';
+                toggleBtn.classList.add('btn-primary');
+                toggleBtn.classList.remove('btn-secondary');
+                batchActions.classList.add('visible');
+                checkboxes.forEach(cb => cb.classList.add('visible'));
+            } else {
+                toggleBtn.textContent = '管理';
+                toggleBtn.classList.remove('btn-primary');
+                toggleBtn.classList.add('btn-secondary');
+                batchActions.classList.remove('visible');
+                checkboxes.forEach(cb => {
+                    cb.classList.remove('visible');
+                    cb.checked = false;
+                });
+            }
+        }
+
+        function toggleTaskSelection(taskId, checked) {
+            if (checked) {
+                selectedTaskIds.add(taskId);
+            } else {
+                selectedTaskIds.delete(taskId);
+            }
+        }
+
+        function selectAllTasks() {
+            const checkboxes = document.querySelectorAll('.task-item-checkbox');
+            checkboxes.forEach(cb => {
+                cb.checked = true;
+                selectedTaskIds.add(cb.dataset.taskId);
+            });
+        }
+
+        function invertSelectTasks() {
+            const checkboxes = document.querySelectorAll('.task-item-checkbox');
+            checkboxes.forEach(cb => {
+                cb.checked = !cb.checked;
+                if (cb.checked) {
+                    selectedTaskIds.add(cb.dataset.taskId);
+                } else {
+                    selectedTaskIds.delete(cb.dataset.taskId);
+                }
+            });
+        }
+
+        async function batchDeleteTasks() {
+            if (selectedTaskIds.size === 0) {
+                showToast('请先选择要删除的任务', 'error');
+                return;
+            }
+            if (!confirm(`确定要删除选中的 ${selectedTaskIds.size} 个任务吗？`)) {
+                return;
+            }
+            const ids = Array.from(selectedTaskIds);
+            let successCount = 0;
+            let failCount = 0;
+            for (const taskId of ids) {
+                try {
+                    const res = await fetch(`/api/v1/task/${encodeURIComponent(taskId)}`, {
+                        method: 'DELETE',
+                        headers: getAuthHeaders()
+                    });
+                    const result = await res.json();
+                    if (result.code === 'OK') {
+                        successCount++;
+                    } else {
+                        failCount++;
+                    }
+                } catch (e) {
+                    failCount++;
+                }
+            }
+            showToast(`删除完成：成功 ${successCount} 个，失败 ${failCount} 个`, successCount > 0 ? 'success' : 'error');
+            selectedTaskIds.clear();
+            await loadTasks();
+            if (batchMode) {
+                const checkboxes = document.querySelectorAll('.task-item-checkbox');
+                checkboxes.forEach(cb => cb.classList.add('visible'));
+            }
+        }
+
+        async function batchDownloadTasks() {
+            if (selectedTaskIds.size === 0) {
+                showToast('请先选择要下载的任务', 'error');
+                return;
+            }
+            const ids = Array.from(selectedTaskIds);
+            let totalFiles = 0;
+            for (const taskId of ids) {
+                try {
+                    const res = await fetch(`/api/v1/task/${encodeURIComponent(taskId)}/outputs`, {
+                        headers: getAuthHeaders()
+                    });
+                    const result = await res.json();
+                    if (result.code === 'OK') {
+                        const items = Array.isArray(result.data?.items) ? result.data.items : [];
+                        items.forEach(item => triggerBrowserDownload(item.url, item.filename));
+                        totalFiles += items.length;
+                    }
+                } catch (e) {
+                    // ignore individual errors
+                }
+            }
+            showToast(`开始下载 ${totalFiles} 个输出文件`, 'success');
         }
 
         function viewTaskError(taskId) {
@@ -2406,7 +2483,7 @@
         }
 
         async function switchManagementPanel(panel, syncUrl = true) {
-            currentManagementPanel = panel === 'workers' || panel === 'tasks' ? panel : 'publish';
+            currentManagementPanel = ['workers', 'tasks', 'tokens'].includes(panel) ? panel : 'publish';
             if (syncUrl) {
                 syncManagementPanelUrl();
             }
@@ -2433,6 +2510,9 @@
                 }
                 await loadWorkerMonitor();
                 scheduleWorkerMonitorRefresh();
+            }
+            if (currentManagementPanel === 'tokens') {
+                await loadApiTokens();
             }
         }
 
@@ -2985,10 +3065,7 @@
 
         async function bootstrap() {
             const ready = await loadProfile();
-            if (!ready) {
-                window.location.href = getLoginUrl();
-                return;
-            }
+            if (!ready) return;
             workerStatusFilter = normalizeWorkerStatusFilter(localStorage.getItem(WORKER_STATUS_FILTER_KEY) || workerStatusFilter);
             workerCardMode = normalizeWorkerCardMode(localStorage.getItem(WORKER_CARD_MODE_KEY) || workerCardMode);
             syncWorkerMonitorControlStates();
@@ -3030,6 +3107,144 @@
         });
 
         document.getElementById('auth-action-button')?.addEventListener('click', handleAuthAction);
+
+        let apiTokens = [];
+
+        async function loadApiTokens() {
+            try {
+                const res = await fetch('/api/v1/api-tokens', { headers: getAuthHeaders(), credentials: 'include' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const result = await res.json();
+                if (result.code !== 'OK') throw new Error(result.message || '请求失败');
+                apiTokens = Array.isArray(result.data) ? result.data : [];
+                renderApiTokens();
+            } catch (e) {
+                showToast('加载 API Token 失败: ' + e.message, 'error');
+            }
+        }
+
+        function renderApiTokens() {
+            const container = document.getElementById('api-token-list-panel');
+            const total = apiTokens.length;
+            const active = apiTokens.filter(t => t.is_active).length;
+            const inactive = total - active;
+            document.getElementById('token-stat-total').textContent = total;
+            document.getElementById('token-stat-active').textContent = active;
+            document.getElementById('token-stat-inactive').textContent = inactive;
+            if (!apiTokens.length) {
+                container.innerHTML = '<div class="empty-state"><div class="empty-state-icon">🔑</div><p>暂无 API Token，点击「创建 Token」生成</p></div>';
+                return;
+            }
+            let html = '<div style="display:grid;gap:12px;">';
+            for (const token of apiTokens) {
+                const statusBadge = token.is_active
+                    ? '<span style="background:rgba(16,185,129,0.2);color:#86efac;padding:2px 8px;border-radius:4px;font-size:12px;">活跃</span>'
+                    : '<span style="background:rgba(239,68,68,0.2);color:#fca5a5;padding:2px 8px;border-radius:4px;font-size:12px;">已停用</span>';
+                const name = escapeHtml(token.name || '未命名');
+                const prefix = escapeHtml(token.token_prefix || '');
+                const fullToken = escapeHtml(token.token || '');
+                const createdAt = token.created_at ? formatDateTimeUtc8(token.created_at) : '-';
+                const lastUsed = token.last_used_at ? formatDateTimeUtc8(token.last_used_at) : '从未使用';
+                const expiresAt = token.expires_at ? formatDateTimeUtc8(token.expires_at) : '永不过期';
+                const isExpired = token.expires_at && new Date(token.expires_at) < new Date();
+                const expiresLabel = isExpired ? '<span style="color:#fca5a5;">已过期</span>' : expiresAt;
+                html += `
+                <div style="background:rgba(255,255,255,0.05);border-radius:12px;padding:16px;border:1px solid rgba(255,255,255,0.1);">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <strong style="font-size:15px;">${name}</strong>
+                            ${statusBadge}
+                            <span style="color:#808080;font-size:12px;font-family:monospace;">${prefix}••••••••</span>
+                            <span style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;color:#86efac;font-size:12px;padding:2px 6px;border-radius:4px;background:rgba(16,185,129,0.15);" onclick="copyFullToken('${fullToken}')" title="复制完整 Token">📋 复制</span>
+                        </div>
+                        <div style="display:flex;gap:6px;">
+                            ${token.is_active
+                                ? `<button class="btn btn-secondary" style="font-size:12px;padding:4px 10px;" onclick="deactivateApiToken(${token.id})">停用</button>`
+                                : `<button class="btn btn-secondary" style="font-size:12px;padding:4px 10px;" onclick="activateApiToken(${token.id})">启用</button>`
+                            }
+                            <button class="btn btn-secondary" style="font-size:12px;padding:4px 10px;color:#fca5a5;" onclick="deleteApiToken(${token.id}, '${escapeHtml(token.name || '')}')">删除</button>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:16px;color:#a0a0a0;font-size:13px;">
+                        <span>创建: ${createdAt}</span>
+                        <span>最后使用: ${lastUsed}</span>
+                        <span>过期: ${expiresLabel}</span>
+                    </div>
+                </div>`;
+            }
+            html += '</div>';
+            container.innerHTML = html;
+        }
+
+        function copyFullToken(token) {
+            navigator.clipboard.writeText(token).then(() => showToast('完整 Token 已复制到剪贴板')).catch(() => showToast('复制失败', 'error'));
+        }
+
+        async function createApiToken() {
+            const name = prompt('为 Token 命名（可选，方便识别）：');
+            if (name === null) return;
+            try {
+                const res = await fetch('/api/v1/api-tokens', {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    credentials: 'include',
+                    body: JSON.stringify({ name: name || null }),
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const result = await res.json();
+                if (result.code !== 'OK') throw new Error(result.message || '创建失败');
+                showToast('Token 创建成功');
+                await loadApiTokens();
+            } catch (e) {
+                showToast('创建 Token 失败: ' + e.message, 'error');
+            }
+        }
+
+        async function deactivateApiToken(tokenId) {
+            if (!confirm('确定停用此 Token？停用后使用该 Token 的请求将被拒绝。')) return;
+            try {
+                const res = await fetch(`/api/v1/api-tokens/${tokenId}/deactivate`, { method: 'POST', headers: getAuthHeaders(), credentials: 'include' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const result = await res.json();
+                if (result.code !== 'OK') throw new Error(result.message || '操作失败');
+                showToast('Token 已停用');
+                await loadApiTokens();
+            } catch (e) {
+                showToast('停用失败: ' + e.message, 'error');
+            }
+        }
+
+        async function activateApiToken(tokenId) {
+            try {
+                const res = await fetch(`/api/v1/api-tokens/${tokenId}/activate`, { method: 'POST', headers: getAuthHeaders(), credentials: 'include' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const result = await res.json();
+                if (result.code !== 'OK') throw new Error(result.message || '操作失败');
+                showToast('Token 已启用');
+                await loadApiTokens();
+            } catch (e) {
+                showToast('启用失败: ' + e.message, 'error');
+            }
+        }
+
+        async function deleteApiToken(tokenId, tokenName) {
+            if (!confirm(`确定删除 Token「${tokenName}」？此操作不可恢复。`)) return;
+            try {
+                const res = await fetch(`/api/v1/api-tokens/${tokenId}`, { method: 'DELETE', headers: getAuthHeaders(), credentials: 'include' });
+                if (res.status === 404) {
+                    showToast('Token 不存在或已被删除');
+                    await loadApiTokens();
+                    return;
+                }
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const result = await res.json();
+                if (result.code !== 'OK') throw new Error(result.message || '删除失败');
+                showToast('Token 已删除');
+                await loadApiTokens();
+            } catch (e) {
+                showToast('删除失败: ' + e.message, 'error');
+            }
+        }
 
         bootstrap();
     </script>

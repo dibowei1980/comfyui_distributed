@@ -39,6 +39,8 @@ class DbSettings(BaseSettings):
     TASK_ARCHIVE_RETENTION_DAYS: int = Field(default=15, ge=1, le=3650)
     TASK_ARCHIVE_BATCH_SIZE: int = Field(default=500, ge=100, le=5000)
     TASK_ARCHIVE_INTERVAL_MIN: int = Field(default=60, ge=10, le=1440)
+    TASK_ARCHIVE_PURGE_DAYS: int = Field(default=90, ge=30, le=3650)
+    TASK_ARCHIVE_PURGE_BATCH_SIZE: int = Field(default=1000, ge=100, le=10000)
 
     @model_validator(mode="after")
     def validate_dsn(self) -> "DbSettings":
@@ -81,6 +83,7 @@ class AuthSettings(BaseSettings):
     AUTH_CACHE_TTL_SEC: int = Field(default=300, ge=0, le=3600)
     AUTH_HTTP_TIMEOUT_SEC: int = Field(default=10, ge=1, le=60)
     SSO_BASE_URL: str = Field(default="http://localhost:8080")
+    SSO_BROWSER_URL: str = Field(default="")
     SSO_CLIENT_ID: str = Field(default="comfy_master")
     SSO_CLIENT_SECRET: str = Field(default="")
     SSO_AUTH_URL_PATH: str = Field(default="/api/sso/auth-url")
@@ -94,7 +97,7 @@ class AuthSettings(BaseSettings):
 
 
 class WorkerRuntimeSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env_worker", env_file_encoding="utf-8", extra="ignore")
     MASTER_URL: str = "http://localhost:8000"
     WORKER_ID: str = "worker-local-1"
     WORKER_MAX_CONCURRENCY: int = Field(default=1, ge=1, le=16)
@@ -102,15 +105,14 @@ class WorkerRuntimeSettings(BaseSettings):
     WORKER_IP: str = ""
     COMFY_WEBAPP_URL: str = "http://localhost:8188"
     COMFY_WEBAPP_API_KEY: str = ""
-    INPUT_DELIVERY_MODE: Literal["path_mount", "restore_file_api", "nodeinfo_base64"] = "path_mount"
     DELETE_INPUT_FILES_AFTER_TASK: bool = True
     WEBAPP_RUN_RETRY_TIMES: int = Field(default=2, ge=0, le=10)
-    WEBAPP_STATUS_POLL_INTERVAL_SEC: int = Field(default=2, ge=1, le=60)
+    WEBAPP_STATUS_POLL_INTERVAL_SEC: int = Field(default=1, ge=1, le=60)
     WEBAPP_RUN_TIMEOUT_SEC: int = Field(default=1800, ge=30, le=86400)
     OUTPUT_DOWNLOAD_RETRY_TIMES: int = Field(default=3, ge=0, le=10)
     MODEL_CACHE_ROOT: str = ""
     MODEL_CACHE_SOURCE_ROOT: str = ""
-    MODEL_CACHE_MAX_BYTES: int = Field(default=21474836480, ge=1048576)
+    MODEL_CACHE_MAX_GB: float = Field(default=20.0, ge=1.0, le=10000.0)
     MODEL_CACHE_HIGH_WATERMARK: float = Field(default=0.85, gt=0.0, le=1.0)
     MODEL_CACHE_LOW_WATERMARK: float = Field(default=0.7, gt=0.0, le=1.0)
     MODEL_CACHE_DEFAULT_TTL_SEC: int = Field(default=86400, ge=60, le=604800)
@@ -121,27 +123,34 @@ class WorkerRuntimeSettings(BaseSettings):
     DISPATCH_START_RETRY_BASE_MS: int = Field(default=100, ge=10, le=5000)
     DISPATCH_START_MAX_RETRY: int = Field(default=3, ge=1, le=10)
     DISPATCH_FALLBACK_POLL_INTERVAL_SEC: int = Field(default=5, ge=1, le=30)
+    
+    @property
+    def MODEL_CACHE_MAX_BYTES(self) -> int:
+        return int(self.MODEL_CACHE_MAX_GB * 1024 * 1024 * 1024)
 
 
 class StorageSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
-    STORAGE_MODE: Literal["shared_mount", "master_proxy"] = "shared_mount"
-    STORAGE_SHARED_ROOT: str = ""
-    STORAGE_FILE_SERVER_ROOT: str = ""
+    STORAGE_FILE_MODEL_ROOT: str = ""
+    STORAGE_FILE_INPUT_ROOT: str = ""
+    STORAGE_FILE_OUTPUT_ROOT: str = ""
     MASTER_PROXY_UPLOAD_MAX_MB: int = Field(default=100, ge=1, le=20480)
-    DOWNLOAD_LOCK_MODE: Literal["db_advisory", "local_file_lock"] = "local_file_lock"
     DOWNLOAD_LOCK_TTL_SEC: int = Field(default=1800, ge=60, le=172800)
     PREHEAT_ANALYSIS_WINDOW_MIN: int = Field(default=30, ge=5, le=60)
 
+    @property
+    def MODEL_DB_DSN(self) -> str:
+        if self.STORAGE_FILE_MODEL_ROOT:
+            model_dir = Path(self.STORAGE_FILE_MODEL_ROOT)
+            model_dir.mkdir(parents=True, exist_ok=True)
+            db_path = model_dir / ".model_metadata.db"
+            return f"sqlite:///{db_path}"
+        return "sqlite:///:memory:"
+
     @model_validator(mode="after")
-    def validate_mode_rules(self) -> "StorageSettings":
-        if self.STORAGE_MODE == "shared_mount" and not self.STORAGE_SHARED_ROOT:
-            raise ValueError("STORAGE_MODE=shared_mount 时必须配置 STORAGE_SHARED_ROOT")
-        if self.STORAGE_MODE == "master_proxy":
-            if not self.STORAGE_FILE_SERVER_ROOT:
-                raise ValueError("STORAGE_MODE=master_proxy 时必须配置 STORAGE_FILE_SERVER_ROOT")
-            if self.MASTER_PROXY_UPLOAD_MAX_MB <= 0:
-                raise ValueError("MASTER_PROXY_UPLOAD_MAX_MB 必须大于 0")
+    def validate_storage_settings(self) -> "StorageSettings":
+        if self.MASTER_PROXY_UPLOAD_MAX_MB <= 0:
+            raise ValueError("MASTER_PROXY_UPLOAD_MAX_MB 必须大于 0")
         return self
 
 

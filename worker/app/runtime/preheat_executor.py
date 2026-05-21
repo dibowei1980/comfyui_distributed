@@ -1,7 +1,10 @@
 import json
+import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 
 from master.app.schemas.preheat_plan import PreheatPlan
 from shared.config import get_settings
@@ -59,30 +62,35 @@ def pull_preheat_plans(worker_id: str, limit: int) -> list[PreheatPlan]:
     return plans
 
 
-def execute_preheat(plan: PreheatPlan) -> bool:
+def execute_preheat(plan: PreheatPlan, model_cache_runtime) -> bool:
     settings = get_settings()
-    cache_root = settings.worker.MODEL_CACHE_ROOT.strip() or settings.storage.STORAGE_SHARED_ROOT
-    source_root = settings.worker.MODEL_CACHE_SOURCE_ROOT.strip() or settings.storage.STORAGE_SHARED_ROOT
-    if not cache_root or not source_root:
+    
+    if not model_cache_runtime.needs_cache():
         return False
+    
+    source_root = str(settings.worker.MODEL_CACHE_SOURCE_ROOT or "").strip()
+    if not source_root:
+        return False
+    
     safe_key = plan.model_key.replace("\\", "/").strip().lstrip("/")
     safe_key = safe_key.replace("../", "").replace("..\\", "").replace(":", "__")
-    src = source_root.rstrip("/\\") + "\\" + safe_key.replace("/", "\\")
-    dst = cache_root.rstrip("/\\") + "\\" + safe_key.replace("/", "\\")
-    req = urllib.request.Request(url="file:///" + src.replace("\\", "/"), method="GET")
+    
+    if not safe_key or ".." in safe_key.split("/"):
+        return False
+    
+    source_path = Path(source_root) / safe_key
+    if not source_path.exists():
+        return False
+    
+    dst = model_cache_runtime.cache_root / safe_key
+    
     try:
-        with urllib.request.urlopen(req, timeout=settings.http.READ_TIMEOUT_SEC) as rf:
-            data = rf.read()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        import shutil
+        shutil.copy2(source_path, dst)
     except Exception:
         return False
-    try:
-        import os
-
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, "wb") as wf:
-            wf.write(data)
-    except Exception:
-        return False
+    
     return True
 
 

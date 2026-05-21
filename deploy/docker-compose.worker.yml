@@ -1,0 +1,16 @@
+services:
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    image: comfy-worker:latest
+    container_name: comfy-worker
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /var/lib/comfy-model-cache:/var/lib/comfy-model-cache
+      - /mnt/model-source:/mnt/model-source:ro
+      - /tmp/comfy-inputs:/tmp/comfy-inputs
+      - /tmp/comfy-outputs:/tmp/comfy-outputs
+    env_file:
+      - ./env/worker.env

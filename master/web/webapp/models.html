@@ -1,0 +1,2127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>模型管理</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            min-height: 100vh;
+            color: #e0e0e0;
+        }
+        .container { max-width: 1600px; margin: 0 auto; padding: 20px; }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            backdrop-filter: blur(10px);
+        }
+        .header h1 { font-size: 24px; font-weight: 600; color: #fff; }
+        .header-actions { display: flex; gap: 12px; align-items: center; }
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .btn-primary { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
+        .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4); }
+        .btn-secondary { background: rgba(255, 255, 255, 0.1); color: #e0e0e0; border: 1px solid rgba(255, 255, 255, 0.2); }
+        .btn-secondary:hover { background: rgba(255, 255, 255, 0.2); }
+        .btn-danger { background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%); color: white; }
+        .btn-success { background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%); color: white; }
+        .btn-sm { padding: 6px 12px; font-size: 12px; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none !important; }
+        .toolbar {
+            display: flex;
+            gap: 16px;
+            margin-bottom: 24px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        .search-box { flex: 1; min-width: 200px; position: relative; }
+        .search-box input {
+            width: 100%;
+            padding: 12px 16px 12px 44px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: #e0e0e0;
+            font-size: 14px;
+        }
+        .search-box input:focus { outline: none; border-color: #667eea; }
+        .search-box::before {
+            content: '🔍';
+            position: absolute;
+            left: 16px;
+            top: 50%;
+            transform: translateY(-50%);
+            font-size: 16px;
+        }
+        .filter-group { display: flex; align-items: center; gap: 8px; }
+        .filter-group label { font-size: 14px; color: #a0a0a0; }
+        .filter-group select {
+            padding: 10px 16px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: #e0e0e0;
+            font-size: 14px;
+            cursor: pointer;
+        }
+        .filter-group select:focus { outline: none; border-color: #667eea; }
+        .stats-bar {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .stat-card {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            padding: 16px;
+            text-align: center;
+        }
+        .stat-card .value { font-size: 28px; font-weight: 600; color: #fff; }
+        .stat-card .label { font-size: 12px; color: #a0a0a0; margin-top: 4px; }
+        .model-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; }
+        .model-card {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 16px;
+            overflow: hidden;
+            transition: all 0.3s ease;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            position: relative;
+        }
+        .model-card:hover { transform: translateY(-4px); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3); }
+        .batch-checkbox {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 10;
+        }
+        .batch-checkbox input[type="checkbox"] {
+            width: 20px;
+            height: 20px;
+            cursor: pointer;
+            accent-color: #4CAF50;
+        }
+        .model-cover {
+            height: 160px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            overflow: hidden;
+        }
+        .model-cover img { width: 100%; height: 100%; object-fit: cover; }
+        .model-cover-placeholder {
+            font-size: 48px;
+            opacity: 0.5;
+        }
+        .model-type-badge {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 600;
+            background: rgba(0, 0, 0, 0.6);
+            color: #fff;
+            backdrop-filter: blur(4px);
+        }
+        .model-status-badge {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 500;
+        }
+        .status-active { background: rgba(76, 175, 80, 0.9); color: #fff; }
+        .status-inactive { background: rgba(158, 158, 158, 0.9); color: #fff; }
+        .status-pending { background: rgba(255, 152, 0, 0.9); color: #fff; }
+        .status-missing { background: rgba(244, 67, 54, 0.9); color: #fff; animation: pulse 2s infinite; }
+        .model-missing { border: 2px solid rgba(244, 67, 54, 0.5); }
+        .model-missing .model-cover { background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%); }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+        .model-content { padding: 20px; }
+        .model-name {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: #fff;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .model-description {
+            font-size: 13px;
+            color: #a0a0a0;
+            margin-bottom: 12px;
+            line-height: 1.5;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        .model-meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+        .model-tag {
+            padding: 4px 10px;
+            background: rgba(102, 126, 234, 0.2);
+            border-radius: 12px;
+            font-size: 11px;
+            color: #a0a0ff;
+        }
+        .model-info {
+            display: flex;
+            gap: 16px;
+            font-size: 12px;
+            color: #808080;
+            margin-bottom: 16px;
+        }
+        .model-actions { display: flex; gap: 8px; }
+        .model-actions .btn { flex: 1; justify-content: center; }
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.8);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            opacity: 0;
+            visibility: hidden;
+            transition: all 0.3s ease;
+        }
+        .modal-overlay.active { opacity: 1; visibility: visible; }
+        .modal {
+            background: #1e1e2e;
+            border-radius: 16px;
+            width: 90%;
+            max-width: 700px;
+            max-height: 90vh;
+            overflow: hidden;
+            transform: scale(0.9);
+            transition: all 0.3s ease;
+        }
+        .modal.large { max-width: 900px; }
+        .modal-overlay.active .modal { transform: scale(1); }
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px 24px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .modal-header h2 { font-size: 20px; font-weight: 600; }
+        .modal-close {
+            background: none;
+            border: none;
+            color: #a0a0a0;
+            font-size: 24px;
+            cursor: pointer;
+            padding: 4px;
+            line-height: 1;
+        }
+        .modal-close:hover { color: #fff; }
+        .modal-body { padding: 24px; max-height: calc(90vh - 140px); overflow-y: auto; }
+        .modal-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 12px;
+            padding: 16px 24px;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .form-group { margin-bottom: 20px; }
+        .form-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-size: 14px;
+            font-weight: 500;
+            color: #e0e0e0;
+        }
+        .form-group label .required { color: #f44336; margin-left: 4px; }
+        .form-control {
+            width: 100%;
+            padding: 12px 16px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: #e0e0e0;
+            font-size: 14px;
+            transition: all 0.3s ease;
+        }
+        .form-control:focus { outline: none; border-color: #667eea; background: rgba(255, 255, 255, 0.08); }
+        .form-control.error { border-color: #f44336; }
+        .form-error { color: #f44336; font-size: 12px; margin-top: 4px; }
+        textarea.form-control { min-height: 100px; resize: vertical; }
+        .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        .upload-progress {
+            margin-top: 16px;
+            display: none;
+        }
+        .upload-progress.active { display: block; }
+        .progress-bar {
+            height: 8px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 4px;
+            overflow: hidden;
+            margin-bottom: 8px;
+        }
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #667eea, #764ba2);
+            transition: width 0.3s;
+        }
+        .progress-text {
+            font-size: 12px;
+            color: #a0a0a0;
+            display: flex;
+            justify-content: space-between;
+        }
+        .cover-preview {
+            width: 120px;
+            height: 120px;
+            border-radius: 8px;
+            object-fit: cover;
+            margin-top: 12px;
+        }
+        .empty-state { text-align: center; padding: 60px 20px; color: #808080; }
+        .empty-state-icon { font-size: 64px; margin-bottom: 20px; }
+        .loading { display: flex; align-items: center; justify-content: center; padding: 40px; }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(255, 255, 255, 0.1);
+            border-top-color: #667eea;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .toast {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            padding: 16px 24px;
+            background: #1e1e2e;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+            z-index: 2000;
+            transform: translateY(100px);
+            opacity: 0;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .toast.show { transform: translateY(0); opacity: 1; }
+        .toast.success { border-left: 4px solid #4caf50; }
+        .toast.error { border-left: 4px solid #f44336; }
+        .toast.info { border-left: 4px solid #2196f3; }
+        .confirm-dialog {
+            text-align: center;
+            padding: 20px;
+        }
+        .confirm-dialog-icon { font-size: 48px; margin-bottom: 16px; }
+        .confirm-dialog-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+        .confirm-dialog-message { color: #a0a0a0; margin-bottom: 24px; }
+        .confirm-dialog-actions { display: flex; gap: 12px; justify-content: center; }
+        .pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 8px;
+            margin-top: 24px;
+        }
+        .pagination button {
+            padding: 8px 16px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 6px;
+            color: #e0e0e0;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .pagination button:hover { background: rgba(255, 255, 255, 0.1); }
+        .pagination button.active { background: #667eea; border-color: #667eea; }
+        .pagination button:disabled { opacity: 0.5; cursor: not-allowed; }
+        .nav-link {
+            padding: 8px 16px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: #e0e0e0;
+            text-decoration: none;
+            font-size: 14px;
+            transition: all 0.2s;
+        }
+        .nav-link:hover { background: rgba(255, 255, 255, 0.2); }
+        .file-info-card {
+            padding: 16px;
+            background: rgba(102, 126, 234, 0.1);
+            border-radius: 12px;
+            border: 1px solid rgba(102, 126, 234, 0.3);
+        }
+        .file-info-card .file-icon { font-size: 24px; }
+        .file-info-card .file-name { font-weight: 500; color: #fff; }
+        .file-info-card .file-size { font-size: 12px; color: #a0a0a0; }
+        .no-file-card {
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            border: 2px dashed rgba(255, 255, 255, 0.2);
+            text-align: center;
+        }
+        @media (max-width: 768px) {
+            .form-row { grid-template-columns: 1fr; }
+            .toolbar { flex-direction: column; align-items: stretch; }
+            .search-box { min-width: auto; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>📦 模型管理</h1>
+            <div class="header-actions">
+                <a href="/api/v1/webapp/manage-page" class="nav-link">← 返回管理</a>
+                <button class="btn btn-primary" id="uploadBtn" onclick="showNewModelModal()">
+                    <span>📤</span> 上传模型
+                </button>
+                <button class="btn btn-secondary" onclick="scanModels()">
+                    <span>🔄</span> 扫描模型
+                </button>
+                <button class="btn btn-secondary" onclick="showTypeDirModal()">
+                    <span>📁</span> 类型目录
+                </button>
+            </div>
+        </div>
+
+        <div class="stats-bar" id="statsBar">
+            <div class="stat-card">
+                <div class="value" id="totalCount">0</div>
+                <div class="label">总模型数</div>
+            </div>
+            <div class="stat-card">
+                <div class="value" id="activeCount">0</div>
+                <div class="label">活跃模型</div>
+            </div>
+            <div class="stat-card">
+                <div class="value" id="typeCount">0</div>
+                <div class="label">模型类型</div>
+            </div>
+        </div>
+
+        <div class="toolbar">
+            <div class="search-box">
+                <input type="text" id="searchInput" placeholder="搜索模型名称..." oninput="debounceSearch()">
+            </div>
+            <div class="filter-group">
+                <label>类型:</label>
+                <select id="typeFilter" onchange="loadModels()">
+                    <option value="">全部类型</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>状态:</label>
+                <select id="statusFilter" onchange="loadModels()">
+                    <option value="">全部状态</option>
+                    <option value="active">活跃</option>
+                    <option value="inactive">未激活</option>
+                    <option value="pending">待确认</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <button class="btn btn-secondary btn-sm" id="batchManageBtn" onclick="toggleBatchMode()">管理</button>
+            </div>
+            <div class="filter-group" id="batchActions" style="display: none;">
+                <button class="btn btn-secondary btn-sm" onclick="selectAllModels()">全选</button>
+                <button class="btn btn-secondary btn-sm" onclick="invertSelection()">反选</button>
+                <button class="btn btn-danger btn-sm" onclick="batchDeleteModels()">批量删除</button>
+            </div>
+        </div>
+
+        <div id="loadingState" class="loading">
+            <div class="spinner"></div>
+        </div>
+
+        <div id="emptyState" class="empty-state" style="display: none;">
+            <div class="empty-state-icon">📭</div>
+            <p>暂无模型数据</p>
+            <p style="margin-top: 8px; font-size: 14px;">点击"扫描模型"或"上传模型"添加模型</p>
+        </div>
+
+        <div id="modelGrid" class="model-grid"></div>
+
+        <div class="pagination" id="pagination" style="display: none;"></div>
+    </div>
+
+    <div class="modal-overlay" id="editModal">
+        <div class="modal large">
+            <div class="modal-header">
+                <h2 id="editModalTitle">✏️ 编辑模型</h2>
+                <button class="modal-close" onclick="closeModal('editModal')">&times;</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="editOriginalName">
+                <input type="hidden" id="editOriginalStatus">
+                <input type="hidden" id="editIsNew" value="false">
+                
+                <div id="modelFileSection" style="margin-bottom: 20px;">
+                    <label style="display: block; margin-bottom: 8px; font-size: 14px; font-weight: 500; color: #e0e0e0;">模型文件 <span class="required" id="modelFileRequired">*</span></label>
+                    <div id="noFileSelected" class="no-file-card">
+                        <p style="color: #a0a0a0; margin-bottom: 12px;">尚未选择模型文件</p>
+                        <button type="button" class="btn btn-primary" onclick="selectModelFile()">
+                            <span>📁</span> 选择模型文件
+                        </button>
+                    </div>
+                    <div id="existingFileInfo" class="file-info-card" style="display: none;">
+                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                            <div style="display: flex; align-items: center; gap: 12px;">
+                                <span class="file-icon">📦</span>
+                                <div>
+                                    <div id="existingFileName" class="file-name"></div>
+                                    <div id="existingFileSize" class="file-size"></div>
+                                </div>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="selectModelFile()">
+                                <span>🔄</span> 重新选择
+                            </button>
+                        </div>
+                    </div>
+                    <div id="fileSelected" class="file-info-card" style="display: none;">
+                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                            <div style="display: flex; align-items: center; gap: 12px;">
+                                <span class="file-icon">📦</span>
+                                <div>
+                                    <div id="selectedFileName" class="file-name"></div>
+                                    <div id="selectedFileSize" class="file-size"></div>
+                                </div>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="selectModelFile()">
+                                <span>🔄</span> 重新选择
+                            </button>
+                        </div>
+                    </div>
+                    <div class="form-error" id="modelFileError"></div>
+                    <div class="upload-progress" id="uploadProgress">
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+                        </div>
+                        <div class="progress-text">
+                            <span id="progressText">准备上传...</span>
+                            <span id="progressPercent">0%</span>
+                        </div>
+                    </div>
+                    <input type="file" id="modelFileInput" accept=".safetensors,.pt,.ckpt,.pth,.bin" style="display: none;">
+                </div>
+                
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>模型名称 <span class="required">*</span></label>
+                        <input type="text" class="form-control" id="editModelName" maxlength="50" placeholder="输入模型名称">
+                        <div class="form-error" id="editModelNameError"></div>
+                    </div>
+                    <div class="form-group">
+                        <label>模型类型 <span class="required">*</span></label>
+                        <select class="form-control" id="editModelType"></select>
+                        <div class="form-error" id="editModelTypeError"></div>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>封面图片</label>
+                    <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                        <input type="file" class="form-control" id="editCoverInput" accept="image/jpeg,image/png,image/webp" style="flex: 1;">
+                        <button type="button" class="btn btn-secondary btn-sm" id="editCoverBtn" onclick="document.getElementById('editCoverInput').click()">选择文件</button>
+                    </div>
+                    <small style="color: #a0a0a0; font-size: 12px;">支持 jpg、png、webp 格式，最大 2MB</small>
+                    <div id="editCoverPreviewContainer" style="margin-top: 12px; display: none;">
+                        <img id="editCoverPreview" class="cover-preview" style="display: block; max-width: 200px; border-radius: 8px;">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>模型介绍</label>
+                    <textarea class="form-control" id="editDescription" maxlength="500" placeholder="输入模型介绍（可选，最多500字）"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>标签</label>
+                    <input type="text" class="form-control" id="editTags" placeholder="输入标签，用逗号分隔">
+                </div>
+                <div class="form-group" id="editIsActiveGroup">
+                    <label>
+                        <input type="checkbox" id="editIsActive"> 模型活跃状态
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('editModal')">取消</button>
+                <button class="btn btn-primary" id="saveEditBtn" onclick="saveModel()">保存</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="detailModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>📋 模型详情</h2>
+                <button class="modal-close" onclick="closeModal('detailModal')">&times;</button>
+            </div>
+            <div class="modal-body" id="detailContent"></div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('detailModal')">关闭</button>
+                <button class="btn btn-primary" id="detailEditBtn">编辑</button>
+                <button class="btn btn-danger" id="detailDeleteBtn">删除</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="confirmModal">
+        <div class="modal" style="max-width: 400px;">
+            <div class="modal-body">
+                <div class="confirm-dialog">
+                    <div class="confirm-dialog-icon" id="confirmIcon">⚠️</div>
+                    <div class="confirm-dialog-title" id="confirmTitle">确认删除</div>
+                    <div class="confirm-dialog-message" id="confirmMessage">确定要删除此模型吗？此操作不可恢复。</div>
+                    <div class="confirm-dialog-actions">
+                        <button class="btn btn-secondary" onclick="closeModal('confirmModal')">取消</button>
+                        <button class="btn btn-danger" id="confirmBtn">删除</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="duplicateModal">
+        <div class="modal" style="max-width: 450px;">
+            <div class="modal-body">
+                <div class="confirm-dialog">
+                    <div class="confirm-dialog-icon">📁</div>
+                    <div class="confirm-dialog-title">发现重复文件</div>
+                    <div class="confirm-dialog-message">系统中已存在相同文件，是否跳转到该文件查看？</div>
+                    <div id="duplicateModelInfo" style="background: rgba(255,255,255,0.05); border-radius: 8px; padding: 12px; margin: 12px 0; display: none;">
+                        <div style="font-weight: 500; margin-bottom: 8px;" id="duplicateModelName"></div>
+                        <div style="font-size: 12px; color: #a0a0a0;" id="duplicateModelType"></div>
+                    </div>
+                    <div class="confirm-dialog-actions">
+                        <button class="btn btn-secondary" id="duplicateNoBtn">否，取消上传</button>
+                        <button class="btn btn-primary" id="duplicateYesBtn">是，查看文件</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="typeDirModal">
+        <div class="modal" style="max-width: 600px; max-height: 80vh;">
+            <div class="modal-header">
+                <h2>📁 类型目录配置</h2>
+                <button class="modal-close" onclick="closeModal('typeDirModal')">&times;</button>
+            </div>
+            <div class="modal-body" style="overflow-y: auto;">
+                <div style="margin-bottom: 16px;">
+                    <p style="color: #a0a0a0; font-size: 13px;">配置模型类型与存储目录的映射关系。扫描时将遍历配置的目录查找模型文件。</p>
+                </div>
+                <div id="typeDirList" style="margin-bottom: 20px;"></div>
+                <div style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 16px;">
+                    <h4 style="margin-bottom: 12px;">添加新类型</h4>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+                        <div>
+                            <label style="display: block; margin-bottom: 4px; font-size: 12px; color: #a0a0a0;">类型名称</label>
+                            <input type="text" id="newTypeName" placeholder="例如: sam" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: #fff;">
+                        </div>
+                        <div>
+                            <label style="display: block; margin-bottom: 4px; font-size: 12px; color: #a0a0a0;">相对目录</label>
+                            <input type="text" id="newTypeDir" placeholder="例如: sam" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: #fff;">
+                        </div>
+                    </div>
+                    <div style="margin-bottom: 12px;">
+                        <label style="display: block; margin-bottom: 4px; font-size: 12px; color: #a0a0a0;">描述（可选）</label>
+                        <input type="text" id="newTypeDesc" placeholder="类型描述" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: #fff;">
+                    </div>
+                    <button class="btn btn-primary" onclick="createTypeDir()">添加类型</button>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('typeDirModal')">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="editTypeDirModal">
+        <div class="modal" style="max-width: 400px;">
+            <div class="modal-header">
+                <h2>✏️ 编辑类型目录</h2>
+                <button class="modal-close" onclick="closeModal('editTypeDirModal')">&times;</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="editTypeOriginalName">
+                <div style="margin-bottom: 12px;">
+                    <label style="display: block; margin-bottom: 4px; font-size: 12px; color: #a0a0a0;">类型名称</label>
+                    <input type="text" id="editTypeName" readonly style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: #fff;">
+                </div>
+                <div style="margin-bottom: 12px;">
+                    <label style="display: block; margin-bottom: 4px; font-size: 12px; color: #a0a0a0;">相对目录</label>
+                    <input type="text" id="editTypeDir" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: #fff;">
+                </div>
+                <div style="margin-bottom: 12px;">
+                    <label style="display: block; margin-bottom: 4px; font-size: 12px; color: #a0a0a0;">描述</label>
+                    <input type="text" id="editTypeDesc" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: #fff;">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('editTypeDirModal')">取消</button>
+                <button class="btn btn-primary" onclick="saveTypeDir()">保存</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="scanResultModal">
+        <div class="modal" style="max-width: 700px; max-height: 80vh;">
+            <div class="modal-header">
+                <h2>🔍 扫描结果</h2>
+                <button class="modal-close" onclick="closeModal('scanResultModal')">&times;</button>
+            </div>
+            <div class="modal-body" style="overflow-y: auto;">
+                <div id="scanSummary" style="margin-bottom: 16px;"></div>
+                <div id="scanNewModels" style="display: none;">
+                    <h3 style="margin-bottom: 12px;">发现新模型</h3>
+                    <div id="newModelsList" style="max-height: 300px; overflow-y: auto;"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('scanResultModal')">关闭</button>
+                <button class="btn btn-primary" id="confirmScanBtn" style="display: none;">确认注册选中的模型</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="progressModal">
+        <div class="modal" style="max-width: 500px;">
+            <div class="modal-header">
+                <h2>⏳ 正在注册模型</h2>
+            </div>
+            <div class="modal-body">
+                <div style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+                        <span id="batchProgressText">准备中...</span>
+                        <span id="batchProgressPercent">0%</span>
+                    </div>
+                    <div style="background: rgba(255,255,255,0.1); border-radius: 8px; overflow: hidden; height: 24px;">
+                        <div id="batchProgressBar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #4CAF50, #8BC34A); transition: width 0.3s ease; display: flex; align-items: center; justify-content: center;">
+                            <span id="batchProgressBarText" style="color: white; font-size: 12px; font-weight: bold;"></span>
+                        </div>
+                    </div>
+                </div>
+                <div id="currentFileSection" style="margin-bottom: 16px; padding: 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
+                    <div style="font-size: 12px; color: #a0a0a0; margin-bottom: 4px;">当前处理文件</div>
+                    <div id="batchCurrentFileName" style="font-family: monospace; word-break: break-all;">-</div>
+                </div>
+                <div id="progressStats" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; text-align: center;">
+                    <div style="padding: 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
+                        <div id="batchSuccessCount" style="font-size: 24px; font-weight: bold; color: #4CAF50;">0</div>
+                        <div style="font-size: 12px; color: #a0a0a0;">成功</div>
+                    </div>
+                    <div style="padding: 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
+                        <div id="batchFailedCount" style="font-size: 24px; font-weight: bold; color: #f44336;">0</div>
+                        <div style="font-size: 12px; color: #a0a0a0;">失败</div>
+                    </div>
+                    <div style="padding: 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
+                        <div id="batchRemainingCount" style="font-size: 24px; font-weight: bold; color: #FF9800;">0</div>
+                        <div style="font-size: 12px; color: #a0a0a0;">剩余</div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer" id="batchProgressFooter" style="display: none;">
+                <button class="btn btn-primary" onclick="closeProgressModal()">完成</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+
+    <script>
+        const API_BASE = '/api/v1/models';
+        const CHUNK_SIZE = 5 * 1024 * 1024;
+        let currentPage = 1;
+        let pageSize = 30;
+        let totalItems = 0;
+        let searchTimeout = null;
+        let currentUpload = null;
+        let isReplacingFile = false;
+        let duplicateModelInfo = null;
+        let modelTypes = [];
+        let currentUser = null;
+        let batchMode = false;
+
+        async function calculateFileHash(file, onProgress) {
+            return new Promise((resolve, reject) => {
+                const chunkSize = 2 * 1024 * 1024;
+                const totalChunks = Math.ceil(file.size / chunkSize);
+                let currentChunk = 0;
+                const hashBuffer = [];
+                
+                const reader = new FileReader();
+                
+                function readNextChunk() {
+                    const start = currentChunk * chunkSize;
+                    const end = Math.min(start + chunkSize, file.size);
+                    const blob = file.slice(start, end);
+                    reader.readAsArrayBuffer(blob);
+                }
+                
+                reader.onload = async (e) => {
+                    const buffer = e.target.result;
+                    hashBuffer.push(buffer);
+                    currentChunk++;
+                    
+                    if (onProgress) {
+                        onProgress(currentChunk, totalChunks);
+                    }
+                    
+                    if (currentChunk < totalChunks) {
+                        readNextChunk();
+                    } else {
+                        const fullBuffer = new Uint8Array(hashBuffer.reduce((acc, buf) => acc + buf.byteLength, 0));
+                        let offset = 0;
+                        for (const buf of hashBuffer) {
+                            fullBuffer.set(new Uint8Array(buf), offset);
+                            offset += buf.byteLength;
+                        }
+                        
+                        const hashBuffer2 = await crypto.subtle.digest('SHA-256', fullBuffer);
+                        const hashArray = Array.from(new Uint8Array(hashBuffer2));
+                        const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+                        resolve(hashHex);
+                    }
+                };
+                
+                reader.onerror = () => reject(reader.error);
+                readNextChunk();
+            });
+        }
+
+        function showDuplicateDialog(model) {
+            duplicateModelInfo = model;
+            document.getElementById('duplicateModelName').textContent = model.model_name;
+            document.getElementById('duplicateModelType').textContent = `${model.model_type} · ${model.relative_dir}`;
+            document.getElementById('duplicateModelInfo').style.display = 'block';
+            document.getElementById('duplicateModal').classList.add('active');
+        }
+
+        document.getElementById('duplicateYesBtn').addEventListener('click', () => {
+            closeModal('duplicateModal');
+            closeModal('editModal');
+            if (duplicateModelInfo) {
+                showDetail(duplicateModelInfo.model_name);
+            }
+            duplicateModelInfo = null;
+            currentUpload = null;
+        });
+
+        document.getElementById('duplicateNoBtn').addEventListener('click', () => {
+            closeModal('duplicateModal');
+            duplicateModelInfo = null;
+            currentUpload = null;
+            document.getElementById('modelFileInput').value = '';
+            const isNew = document.getElementById('editIsNew').value === 'true';
+            if (isNew) {
+                document.getElementById('noFileSelected').style.display = 'block';
+            } else {
+                document.getElementById('existingFileInfo').style.display = 'block';
+            }
+            document.getElementById('fileSelected').style.display = 'none';
+            document.getElementById('uploadProgress').style.display = 'none';
+        });
+
+        async function init() {
+            try {
+                const meRes = await fetch('/api/v1/auth/me', { credentials: 'include' });
+                if (!meRes.ok) {
+                    window.location.href = '/api/v1/webapp/login-page';
+                    return;
+                }
+                const meData = await meRes.json();
+                currentUser = meData.data;
+
+                const typesRes = await fetch(`${API_BASE}/types`, { credentials: 'include' });
+                if (!typesRes.ok) {
+                    showToast('加载模型类型失败', 'error');
+                    return;
+                }
+                const typesData = await typesRes.json();
+                modelTypes = (typesData.data && typesData.data.items) ? typesData.data.items : [];
+                
+                const typeSelect = document.getElementById('editModelType');
+                const typeFilter = document.getElementById('typeFilter');
+                modelTypes.forEach(t => {
+                    typeSelect.innerHTML += `<option value="${t.model_type}">${t.description || t.model_type}</option>`;
+                    typeFilter.innerHTML += `<option value="${t.model_type}">${t.description || t.model_type}</option>`;
+                });
+
+                await loadModels();
+            } catch (e) {
+                showToast('初始化失败: ' + e.message, 'error');
+            }
+        }
+
+        async function loadModels() {
+            const search = document.getElementById('searchInput').value;
+            const modelType = document.getElementById('typeFilter').value;
+            const status = document.getElementById('statusFilter').value;
+            
+            const params = new URLSearchParams({
+                limit: pageSize,
+                offset: (currentPage - 1) * pageSize
+            });
+            if (search) params.append('search', search);
+            if (modelType) params.append('model_type', modelType);
+            if (status) params.append('status', status);
+
+            document.getElementById('loadingState').style.display = 'flex';
+            document.getElementById('modelGrid').style.display = 'none';
+            document.getElementById('emptyState').style.display = 'none';
+
+            try {
+                const res = await fetch(`${API_BASE}/list?${params}`, { credentials: 'include' });
+                const data = await res.json();
+                
+                document.getElementById('loadingState').style.display = 'none';
+                
+                if (!res.ok || data.code !== 'OK') {
+                    const errorMsg = data.message || `加载失败 (${res.status})`;
+                    showToast(errorMsg, 'error');
+                    document.getElementById('emptyState').style.display = 'block';
+                    return;
+                }
+                
+                const items = (data.data && data.data.items) ? data.data.items : [];
+                if (items.length === 0) {
+                    document.getElementById('emptyState').style.display = 'block';
+                } else {
+                    document.getElementById('modelGrid').style.display = 'grid';
+                    renderModels(items);
+                }
+                
+                totalItems = (data.data && data.data.total) ? data.data.total : 0;
+                updateStats();
+                renderPagination();
+            } catch (e) {
+                showToast('加载失败: ' + e.message, 'error');
+                document.getElementById('loadingState').style.display = 'none';
+                document.getElementById('emptyState').style.display = 'block';
+            }
+        }
+
+        function renderModels(models) {
+            const grid = document.getElementById('modelGrid');
+            grid.innerHTML = models.map(m => {
+                const coverUrl = m.cover_image || '';
+                const statusLabel = {
+                    'active': '活跃',
+                    'inactive': '未激活',
+                    'pending': '待确认'
+                }[m.status] || m.status;
+                const statusClass = {
+                    'active': 'status-active',
+                    'inactive': 'status-inactive',
+                    'pending': 'status-pending'
+                }[m.status] || '';
+                return `
+                <div class="model-card ${m.file_exists === false ? 'model-missing' : ''}" data-name="${m.model_name}">
+                    ${batchMode ? `<div class="batch-checkbox"><input type="checkbox" class="model-checkbox" data-name="${m.model_name}" onchange="updateBatchCount()"></div>` : ''}
+                    <div class="model-cover">
+                        ${coverUrl 
+                            ? `<img src="${coverUrl}" alt="${m.model_name}">` 
+                            : `<div class="model-cover-placeholder">📦</div>`
+                        }
+                        <span class="model-type-badge">${getModelTypeLabel(m.model_type)}</span>
+                        ${m.file_exists === false 
+                            ? `<span class="model-status-badge status-missing">模型丢失</span>`
+                            : `<span class="model-status-badge ${statusClass}">${statusLabel}</span>`
+                        }
+                    </div>
+                    <div class="model-content">
+                        <div class="model-name" title="${m.model_name}">${m.model_name}</div>
+                        ${m.description ? `<div class="model-description">${m.description}</div>` : ''}
+                        ${m.tags && m.tags.length > 0 ? `
+                            <div class="model-meta">
+                                ${m.tags.slice(0, 3).map(t => `<span class="model-tag">${t}</span>`).join('')}
+                            </div>
+                        ` : ''}
+                        <div class="model-info">
+                            <span>📁 ${m.relative_dir}</span>
+                        </div>
+                        <div class="model-actions" ${batchMode ? 'style="display: none;"' : ''}>
+                            <button class="btn btn-secondary btn-sm" onclick="showDetail('${m.model_name}')">详情</button>
+                            <button class="btn btn-secondary btn-sm" onclick="showEdit('${m.model_name}')">${m.status === 'pending' ? '确认' : '编辑'}</button>
+                            <button class="btn btn-danger btn-sm" onclick="confirmDelete('${m.model_name}')">删除</button>
+                        </div>
+                    </div>
+                </div>
+            `;}).join('');
+        }
+
+        function getModelTypeLabel(type) {
+            const t = modelTypes.find(x => x.model_type === type);
+            return t ? (t.description || type) : type;
+        }
+
+        function toggleBatchMode() {
+            batchMode = !batchMode;
+            const btn = document.getElementById('batchManageBtn');
+            const actions = document.getElementById('batchActions');
+            
+            if (batchMode) {
+                btn.textContent = '取消管理';
+                btn.classList.remove('btn-secondary');
+                btn.classList.add('btn-primary');
+                actions.style.display = 'flex';
+            } else {
+                btn.textContent = '管理';
+                btn.classList.remove('btn-primary');
+                btn.classList.add('btn-secondary');
+                actions.style.display = 'none';
+            }
+            
+            loadModels();
+        }
+
+        function selectAllModels() {
+            document.querySelectorAll('.model-checkbox').forEach(cb => cb.checked = true);
+            updateBatchCount();
+        }
+
+        function invertSelection() {
+            document.querySelectorAll('.model-checkbox').forEach(cb => cb.checked = !cb.checked);
+            updateBatchCount();
+        }
+
+        function updateBatchCount() {
+            const count = document.querySelectorAll('.model-checkbox:checked').length;
+        }
+
+        async function batchDeleteModels() {
+            const checkboxes = document.querySelectorAll('.model-checkbox:checked');
+            if (checkboxes.length === 0) {
+                showToast('请选择要删除的模型', 'error');
+                return;
+            }
+            
+            const names = Array.from(checkboxes).map(cb => cb.dataset.name);
+            
+            if (!confirm(`确定要删除选中的 ${names.length} 个模型吗？此操作不可恢复。`)) {
+                return;
+            }
+            
+            let successCount = 0;
+            let failCount = 0;
+            
+            for (const name of names) {
+                try {
+                    const res = await fetch(`${API_BASE}/${encodeURIComponent(name)}`, {
+                        method: 'DELETE',
+                        credentials: 'include'
+                    });
+                    const data = await res.json();
+                    if (data.code === 'OK') {
+                        successCount++;
+                    } else {
+                        failCount++;
+                    }
+                } catch (e) {
+                    failCount++;
+                }
+            }
+            
+            showToast(`删除完成：成功 ${successCount} 个，失败 ${failCount} 个`, successCount > 0 ? 'success' : 'error');
+            loadModels();
+        }
+
+        function updateStats() {
+            document.getElementById('totalCount').textContent = totalItems;
+        }
+
+        function renderPagination() {
+            const totalPages = Math.ceil(totalItems / pageSize);
+            const pagination = document.getElementById('pagination');
+            
+            if (totalPages <= 1) {
+                pagination.style.display = 'none';
+                return;
+            }
+            
+            pagination.style.display = 'flex';
+            let html = '';
+            
+            html += `<button ${currentPage === 1 ? 'disabled' : ''} onclick="goToPage(${currentPage - 1})">上一页</button>`;
+            
+            for (let i = 1; i <= totalPages; i++) {
+                if (i === 1 || i === totalPages || (i >= currentPage - 2 && i <= currentPage + 2)) {
+                    html += `<button class="${i === currentPage ? 'active' : ''}" onclick="goToPage(${i})">${i}</button>`;
+                } else if (i === currentPage - 3 || i === currentPage + 3) {
+                    html += `<button disabled>...</button>`;
+                }
+            }
+            
+            html += `<button ${currentPage === totalPages ? 'disabled' : ''} onclick="goToPage(${currentPage + 1})">下一页</button>`;
+            
+            pagination.innerHTML = html;
+        }
+
+        function goToPage(page) {
+            currentPage = page;
+            loadModels();
+        }
+
+        function debounceSearch() {
+            clearTimeout(searchTimeout);
+            searchTimeout = setTimeout(() => {
+                currentPage = 1;
+                loadModels();
+            }, 300);
+        }
+
+        function showNewModelModal() {
+            resetEditForm(true);
+            document.getElementById('editModalTitle').textContent = '📤 上传模型';
+            document.getElementById('modelFileSection').style.display = 'block';
+            document.getElementById('editIsActiveGroup').style.display = 'none';
+            document.getElementById('editModal').classList.add('active');
+        }
+
+        function resetEditForm(isNew = false) {
+            currentUpload = null;
+            isReplacingFile = false;
+            document.getElementById('editOriginalName').value = '';
+            document.getElementById('editIsNew').value = isNew ? 'true' : 'false';
+            document.getElementById('editModelName').value = '';
+            document.getElementById('editModelName').readOnly = false;
+            document.getElementById('editModelName').style.backgroundColor = '';
+            document.getElementById('editModelType').value = '';
+            document.getElementById('editDescription').value = '';
+            document.getElementById('editTags').value = '';
+            document.getElementById('editIsActive').checked = true;
+            document.getElementById('editCoverInput').value = '';
+            document.getElementById('editCoverPreviewContainer').style.display = 'none';
+            document.getElementById('editCoverPreview').src = '';
+            document.getElementById('editCoverBtn').textContent = '选择文件';
+            document.getElementById('editModelNameError').textContent = '';
+            document.getElementById('editModelTypeError').textContent = '';
+            document.getElementById('modelFileError').textContent = '';
+            
+            document.getElementById('noFileSelected').style.display = isNew ? 'block' : 'none';
+            document.getElementById('existingFileInfo').style.display = 'none';
+            document.getElementById('fileSelected').style.display = 'none';
+            document.getElementById('uploadProgress').style.display = 'none';
+            document.getElementById('progressFill').style.width = '0%';
+            document.getElementById('progressPercent').textContent = '0%';
+            document.getElementById('modelFileInput').value = '';
+            document.getElementById('modelFileRequired').style.display = isNew ? 'inline' : 'none';
+        }
+
+        function selectModelFile() {
+            document.getElementById('modelFileInput').click();
+        }
+
+        document.getElementById('modelFileInput').addEventListener('change', async (e) => {
+            if (e.target.files.length) {
+                await handleModelFileSelect(e.target.files[0]);
+            }
+        });
+
+        async function handleModelFileSelect(file) {
+            const ext = '.' + file.name.split('.').pop().toLowerCase();
+            if (!['.safetensors', '.pt', '.ckpt', '.pth', '.bin'].includes(ext)) {
+                showToast('不支持的文件格式', 'error');
+                return;
+            }
+
+            document.getElementById('modelFileError').textContent = '';
+
+            const isNew = document.getElementById('editIsNew').value === 'true';
+            
+            document.getElementById('noFileSelected').style.display = 'none';
+            document.getElementById('existingFileInfo').style.display = 'none';
+            document.getElementById('fileSelected').style.display = 'none';
+            document.getElementById('uploadProgress').style.display = 'block';
+            document.getElementById('progressFill').style.width = '0%';
+            document.getElementById('progressPercent').textContent = '0%';
+            document.getElementById('progressText').textContent = '检测文件名...';
+
+            try {
+                const checkRes = await fetch(`${API_BASE}/upload/check-duplicate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ filename: file.name })
+                });
+                const checkData = await checkRes.json();
+                
+                if (checkData.data && checkData.data.exists) {
+                    const existing = checkData.data.existing_model;
+                    if (isNew || existing.model_name !== document.getElementById('editOriginalName').value) {
+                        document.getElementById('uploadProgress').style.display = 'none';
+                        if (isNew) {
+                            document.getElementById('noFileSelected').style.display = 'block';
+                        } else {
+                            document.getElementById('existingFileInfo').style.display = 'block';
+                        }
+                        showToast('该文件名已存在，无法上传', 'error');
+                        document.getElementById('modelFileInput').value = '';
+                        return;
+                    }
+                }
+            } catch (e) {
+                console.error('Check duplicate error:', e);
+            }
+
+            document.getElementById('progressText').textContent = '计算文件Hash...';
+            document.getElementById('progressFill').style.width = '0%';
+            
+            let fileHash = null;
+            try {
+                fileHash = await calculateFileHash(file, (current, total) => {
+                    const progress = (current / total * 50).toFixed(1);
+                    document.getElementById('progressFill').style.width = progress + '%';
+                    document.getElementById('progressPercent').textContent = progress + '%';
+                });
+            } catch (e) {
+                document.getElementById('uploadProgress').style.display = 'none';
+                if (isNew) {
+                    document.getElementById('noFileSelected').style.display = 'block';
+                } else {
+                    document.getElementById('existingFileInfo').style.display = 'block';
+                }
+                showToast('文件Hash计算失败: ' + e.message, 'error');
+                document.getElementById('modelFileInput').value = '';
+                return;
+            }
+
+            document.getElementById('progressText').textContent = '验证文件Hash...';
+            try {
+                const hashCheckRes = await fetch(`${API_BASE}/upload/check-hash`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ file_hash: fileHash })
+                });
+                const hashCheckData = await hashCheckRes.json();
+                
+                if (hashCheckData.data && hashCheckData.data.exists) {
+                    document.getElementById('uploadProgress').style.display = 'none';
+                    showDuplicateDialog(hashCheckData.data.model);
+                    return;
+                }
+            } catch (e) {
+                console.error('Hash check error:', e);
+            }
+
+            if (currentUpload) {
+                try {
+                    await fetch(`${API_BASE}/upload/cancel/${currentUpload.uploadId}`, {
+                        method: 'POST',
+                        credentials: 'include'
+                    });
+                } catch (e) {}
+            }
+
+            document.getElementById('progressText').textContent = '初始化上传...';
+            document.getElementById('progressFill').style.width = '50%';
+            document.getElementById('progressPercent').textContent = '50%';
+
+            try {
+                const initRes = await fetch(`${API_BASE}/upload/init`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        filename: file.name,
+                        file_size: file.size,
+                        chunk_size: CHUNK_SIZE
+                    })
+                });
+                const initData = await initRes.json();
+                currentUpload = {
+                    uploadId: initData.data.upload_id,
+                    filename: file.name,
+                    fileSize: file.size,
+                    totalChunks: initData.data.total_chunks,
+                    uploadedChunks: 0,
+                    fileHash: fileHash
+                };
+
+                await uploadChunks(file);
+                
+                document.getElementById('uploadProgress').style.display = 'none';
+                document.getElementById('selectedFileName').textContent = file.name;
+                document.getElementById('selectedFileSize').textContent = formatFileSize(file.size);
+                document.getElementById('fileSelected').style.display = 'block';
+                
+                if (isNew) {
+                    document.getElementById('editModelName').value = file.name.replace(/\.[^.]+$/, '');
+                    const inferredType = inferModelType(file.name);
+                    if (inferredType) {
+                        document.getElementById('editModelType').value = inferredType;
+                    }
+                } else {
+                    isReplacingFile = true;
+                }
+            } catch (e) {
+                showToast('上传失败: ' + e.message, 'error');
+                document.getElementById('uploadProgress').style.display = 'none';
+                if (isNew) {
+                    document.getElementById('noFileSelected').style.display = 'block';
+                } else {
+                    document.getElementById('existingFileInfo').style.display = 'block';
+                }
+                currentUpload = null;
+            }
+        }
+
+        function formatFileSize(bytes) {
+            if (bytes === 0) return '0 B';
+            const k = 1024;
+            const sizes = ['B', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+        }
+
+        function inferModelType(filename) {
+            const lower = filename.toLowerCase();
+            const keywords = {
+                'checkpoint': ['checkpoint', 'ckpt', 'sd_xl', 'sd15', 'sdxl', 'flux', 'sd3'],
+                'lora': ['lora', 'lycoris'],
+                'vae': ['vae'],
+                'clip': ['clip'],
+                'text_encoders': ['text_encoder', 't5', 'bert'],
+                'unet': ['unet'],
+                'diffusion_models': ['diffusion'],
+                'controlnet': ['controlnet', 'control'],
+                'embeddings': ['embedding'],
+                'upscale': ['esrgan', 'real-esrgan', 'swinir', 'upscale'],
+                'sam': ['sam', 'segment'],
+                'yolo': ['yolo', 'yolov', 'yolox']
+            };
+            for (const [type, kws] of Object.entries(keywords)) {
+                if (kws.some(kw => lower.includes(kw))) return type;
+            }
+            return 'checkpoint';
+        }
+
+        async function uploadChunks(file) {
+            const totalChunks = currentUpload.totalChunks;
+            
+            for (let i = 0; i < totalChunks; i++) {
+                const start = i * CHUNK_SIZE;
+                const end = Math.min(start + CHUNK_SIZE, file.size);
+                const chunk = file.slice(start, end);
+                
+                const formData = new FormData();
+                formData.append('upload_id', currentUpload.uploadId);
+                formData.append('chunk_index', i);
+                formData.append('chunk', chunk);
+                
+                await fetch(`${API_BASE}/upload/chunk`, {
+                    method: 'POST',
+                    body: formData,
+                    credentials: 'include'
+                });
+                
+                currentUpload.uploadedChunks = i + 1;
+                const progress = ((i + 1) / totalChunks * 100).toFixed(1);
+                document.getElementById('progressFill').style.width = progress + '%';
+                document.getElementById('progressPercent').textContent = progress + '%';
+                document.getElementById('progressText').textContent = `上传中... ${i + 1}/${totalChunks}`;
+            }
+        }
+
+        async function submitUpload() {
+            const modelName = document.getElementById('editModelName').value.trim();
+            const submitBtn = document.getElementById('saveEditBtn');
+            submitBtn.disabled = true;
+            submitBtn.textContent = '处理中...';
+
+            try {
+                let coverImage = null;
+                const coverFile = document.getElementById('editCoverInput').files[0];
+                if (coverFile) {
+                    const coverFormData = new FormData();
+                    coverFormData.append('cover', coverFile);
+                    const coverRes = await fetch(`${API_BASE}/cover/upload`, {
+                        method: 'POST',
+                        body: coverFormData,
+                        credentials: 'include'
+                    });
+                    if (!coverRes.ok) {
+                        throw new Error(`封面上传失败 (${coverRes.status})`);
+                    }
+                    const coverData = await coverRes.json();
+                    if (coverData.code !== 'OK') {
+                        throw new Error(coverData.message || '封面上传失败');
+                    }
+                    coverImage = coverData.data.cover_path;
+                }
+
+                const tags = document.getElementById('editTags').value
+                    .split(',')
+                    .map(t => t.trim())
+                    .filter(t => t);
+
+                const res = await fetch(`${API_BASE}/upload/complete`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        upload_id: currentUpload.uploadId,
+                        model_name: modelName,
+                        model_type: document.getElementById('editModelType').value || null,
+                        cover_image: coverImage,
+                        description: document.getElementById('editDescription').value || null,
+                        tags: tags.length > 0 ? tags : null
+                    })
+                });
+
+                const data = await res.json();
+                if (data.code === 'OK') {
+                    showToast('模型上传成功', 'success');
+                    closeModal('editModal');
+                    loadModels();
+                } else {
+                    throw new Error(data.message || `上传失败 (${res.status})`);
+                }
+            } catch (e) {
+                showToast('上传失败: ' + e.message, 'error');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = '保存';
+            }
+        }
+
+        document.getElementById('editCoverInput').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                const maxSize = 2 * 1024 * 1024;
+                if (file.size > maxSize) {
+                    showToast('封面图片大小不能超过 2MB', 'error');
+                    e.target.value = '';
+                    return;
+                }
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                    const preview = document.getElementById('editCoverPreview');
+                    preview.src = ev.target.result;
+                    document.getElementById('editCoverPreviewContainer').style.display = 'block';
+                    document.getElementById('editCoverBtn').textContent = '重新选择';
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        function closeModal(id) {
+            document.getElementById(id).classList.remove('active');
+        }
+
+        async function showDetail(modelName) {
+            try {
+                const res = await fetch(`${API_BASE}/${encodeURIComponent(modelName)}`, { credentials: 'include' });
+                if (!res.ok) {
+                    showToast('加载模型详情失败', 'error');
+                    return;
+                }
+                const data = await res.json();
+                const m = data.data;
+                
+                if (!m) {
+                    showToast('模型不存在', 'error');
+                    return;
+                }
+
+                const sizeMB = m.size_bytes ? (m.size_bytes / 1024 / 1024).toFixed(2) : 'N/A';
+                
+                const coverUrl = m.cover_image || '';
+                
+                document.getElementById('detailContent').innerHTML = `
+                    <div style="text-align: center; margin-bottom: 20px;">
+                        ${coverUrl 
+                            ? `<img src="${coverUrl}" style="max-width: 200px; border-radius: 12px;">`
+                            : `<div style="width: 200px; height: 200px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; font-size: 64px;">📦</div>`
+                        }
+                    </div>
+                    <div class="form-group">
+                        <label>模型名称</label>
+                        <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px;">${m.model_name}</div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>模型类型</label>
+                            <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px;">${getModelTypeLabel(m.model_type)}</div>
+                        </div>
+                        <div class="form-group">
+                            <label>文件大小</label>
+                            <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px;">${sizeMB} MB</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>相对目录</label>
+                        <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px;">${m.relative_dir}</div>
+                    </div>
+                    ${m.relative_path ? `
+                        <div class="form-group">
+                            <label>文件路径（相对模型源目录）</label>
+                            <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px; font-family: monospace; font-size: 12px; word-break: break-all;">${m.relative_path}</div>
+                        </div>
+                    ` : ''}
+                    <div class="form-group">
+                        <label>文件哈希</label>
+                        <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px; font-family: monospace; font-size: 12px; word-break: break-all;">${m.file_hash}</div>
+                    </div>
+                    ${m.description ? `
+                        <div class="form-group">
+                            <label>模型介绍</label>
+                            <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px; white-space: pre-wrap;">${m.description}</div>
+                        </div>
+                    ` : ''}
+                    ${m.tags && m.tags.length > 0 ? `
+                        <div class="form-group">
+                            <label>标签</label>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                ${m.tags.map(t => `<span class="model-tag">${t}</span>`).join('')}
+                            </div>
+                        </div>
+                    ` : ''}
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>创建时间</label>
+                            <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px;">${m.created_at ? new Date(m.created_at).toLocaleString() : 'N/A'}</div>
+                        </div>
+                        <div class="form-group">
+                            <label>更新时间</label>
+                            <div style="padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px;">${m.updated_at ? new Date(m.updated_at).toLocaleString() : 'N/A'}</div>
+                        </div>
+                    </div>
+                `;
+
+                document.getElementById('detailEditBtn').onclick = () => {
+                    closeModal('detailModal');
+                    showEdit(modelName);
+                };
+                document.getElementById('detailDeleteBtn').onclick = () => {
+                    closeModal('detailModal');
+                    confirmDelete(modelName);
+                };
+
+                document.getElementById('detailModal').classList.add('active');
+            } catch (e) {
+                showToast('加载详情失败: ' + e.message, 'error');
+            }
+        }
+
+        async function showEdit(modelName) {
+            try {
+                const res = await fetch(`${API_BASE}/${encodeURIComponent(modelName)}`, { credentials: 'include' });
+                if (!res.ok) {
+                    showToast('加载模型信息失败', 'error');
+                    return;
+                }
+                const data = await res.json();
+                const m = data.data;
+                
+                if (!m) {
+                    showToast('模型不存在', 'error');
+                    return;
+                }
+
+                resetEditForm(false);
+                document.getElementById('editModalTitle').textContent = '✏️ 编辑模型';
+                document.getElementById('modelFileSection').style.display = 'block';
+                document.getElementById('editIsActiveGroup').style.display = 'block';
+                
+                document.getElementById('editOriginalName').value = modelName;
+                document.getElementById('editModelName').value = m.model_name;
+                
+                const isPending = m.status === 'pending';
+                if (isPending) {
+                    document.getElementById('editModelName').readOnly = false;
+                    document.getElementById('editModelName').style.backgroundColor = '';
+                } else {
+                    document.getElementById('editModelName').readOnly = true;
+                    document.getElementById('editModelName').style.backgroundColor = 'rgba(255,255,255,0.05)';
+                }
+                
+                document.getElementById('editOriginalStatus').value = m.status || '';
+                document.getElementById('editModelType').value = m.model_type;
+                document.getElementById('editDescription').value = m.description || '';
+                document.getElementById('editTags').value = (m.tags || []).join(', ');
+                document.getElementById('editIsActive').checked = m.status === 'active';
+                
+                if (m.source_path) {
+                    const fileName = m.source_path.split(/[\\/]/).pop();
+                    document.getElementById('existingFileName').textContent = fileName;
+                    document.getElementById('existingFileSize').textContent = m.size_bytes ? formatFileSize(m.size_bytes) : '';
+                    document.getElementById('existingFileInfo').style.display = 'block';
+                } else {
+                    document.getElementById('existingFileInfo').style.display = 'none';
+                }
+                
+                if (m.cover_image) {
+                    document.getElementById('editCoverPreview').src = m.cover_image;
+                    document.getElementById('editCoverPreviewContainer').style.display = 'block';
+                    document.getElementById('editCoverBtn').textContent = '重新选择';
+                } else {
+                    document.getElementById('editCoverPreviewContainer').style.display = 'none';
+                    document.getElementById('editCoverBtn').textContent = '选择文件';
+                }
+                document.getElementById('editCoverInput').value = '';
+
+                document.getElementById('editModal').classList.add('active');
+            } catch (e) {
+                showToast('加载模型失败: ' + e.message, 'error');
+            }
+        }
+
+        function validateForm(isNew = false) {
+            let isValid = true;
+            
+            document.getElementById('editModelNameError').textContent = '';
+            document.getElementById('editModelTypeError').textContent = '';
+            document.getElementById('modelFileError').textContent = '';
+            
+            const modelName = document.getElementById('editModelName').value.trim();
+            if (!modelName) {
+                document.getElementById('editModelNameError').textContent = '请输入模型名称';
+                isValid = false;
+            } else if (modelName.length > 50) {
+                document.getElementById('editModelNameError').textContent = '模型名称不能超过50个字符';
+                isValid = false;
+            }
+            
+            const modelType = document.getElementById('editModelType').value;
+            if (!modelType) {
+                document.getElementById('editModelTypeError').textContent = '请选择模型类型';
+                isValid = false;
+            }
+            
+            if (isNew && !currentUpload) {
+                document.getElementById('modelFileError').textContent = '请选择模型文件';
+                isValid = false;
+            }
+            
+            return isValid;
+        }
+
+        async function saveModel() {
+            const isNew = document.getElementById('editIsNew').value === 'true';
+            
+            if (!validateForm(isNew)) {
+                return;
+            }
+            
+            if (isNew) {
+                await submitUpload();
+            } else {
+                await saveEdit();
+            }
+        }
+
+        async function saveEdit() {
+            const originalName = document.getElementById('editOriginalName').value;
+            const newName = document.getElementById('editModelName').value.trim();
+
+            const submitBtn = document.getElementById('saveEditBtn');
+            submitBtn.disabled = true;
+            submitBtn.textContent = '处理中...';
+
+            try {
+                if (isReplacingFile && currentUpload) {
+                    const replaceRes = await fetch(`${API_BASE}/replace-file`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({
+                            upload_id: currentUpload.uploadId,
+                            model_name: originalName
+                        })
+                    });
+                    const replaceData = await replaceRes.json();
+                    if (replaceData.code !== 'OK') {
+                        throw new Error(replaceData.message || '文件替换失败');
+                    }
+                }
+
+                let coverImage = null;
+                const coverFile = document.getElementById('editCoverInput').files[0];
+                if (coverFile) {
+                    const coverFormData = new FormData();
+                    coverFormData.append('cover', coverFile);
+                    const coverRes = await fetch(`${API_BASE}/cover/upload`, {
+                        method: 'POST',
+                        body: coverFormData,
+                        credentials: 'include'
+                    });
+                    const coverData = await coverRes.json();
+                    coverImage = coverData.data.cover_path;
+                }
+
+                const tags = document.getElementById('editTags').value
+                    .split(',')
+                    .map(t => t.trim())
+                    .filter(t => t);
+
+                const originalStatus = document.getElementById('editOriginalStatus').value;
+                const isPending = originalStatus === 'pending';
+                
+                const updateData = {
+                    model_name: newName !== originalName ? newName : null,
+                    model_type: document.getElementById('editModelType').value,
+                    description: document.getElementById('editDescription').value || null,
+                    tags: tags.length > 0 ? tags : null,
+                };
+                
+                if (isPending) {
+                    updateData.status = 'active';
+                }
+                
+                if (coverImage) {
+                    updateData.cover_image = coverImage;
+                }
+
+                const res = await fetch(`${API_BASE}/${encodeURIComponent(originalName)}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify(updateData)
+                });
+                
+                const data = await res.json();
+                if (data.code === 'OK') {
+                    showToast('保存成功', 'success');
+                    closeModal('editModal');
+                    loadModels();
+                } else {
+                    throw new Error(data.message);
+                }
+            } catch (e) {
+                showToast('保存失败: ' + e.message, 'error');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = '保存';
+            }
+        }
+
+        function confirmDelete(modelName) {
+            document.getElementById('confirmTitle').textContent = '确认删除';
+            document.getElementById('confirmMessage').textContent = `确定要删除模型 "${modelName}" 吗？此操作不可恢复。`;
+            document.getElementById('confirmBtn').onclick = () => deleteModel(modelName);
+            document.getElementById('confirmModal').classList.add('active');
+        }
+
+        async function deleteModel(modelName) {
+            try {
+                const res = await fetch(`${API_BASE}/${encodeURIComponent(modelName)}`, {
+                    method: 'DELETE',
+                    credentials: 'include'
+                });
+                const data = await res.json();
+
+                if (data.code === 'OK') {
+                    showToast('删除成功', 'success');
+                    closeModal('confirmModal');
+                    loadModels();
+                } else {
+                    throw new Error(data.message || `删除失败 (${res.status})`);
+                }
+            } catch (e) {
+                showToast('删除失败: ' + e.message, 'error');
+            }
+        }
+
+        let scannedNewModels = [];
+
+        let typeDirs = [];
+
+        async function showTypeDirModal() {
+            await loadTypeDirs();
+            document.getElementById('typeDirModal').classList.add('active');
+        }
+
+        async function loadTypeDirs() {
+            try {
+                const res = await fetch(`${API_BASE}/types`, { credentials: 'include' });
+                const data = await res.json();
+                if (data.code === 'OK') {
+                    typeDirs = data.data.items || [];
+                    renderTypeDirList();
+                }
+            } catch (e) {
+                showToast('加载类型目录失败: ' + e.message, 'error');
+            }
+        }
+
+        async function loadModelTypes() {
+            try {
+                const res = await fetch(`${API_BASE}/types`, { credentials: 'include' });
+                const data = await res.json();
+                if (data.code === 'OK') {
+                    modelTypes = data.data.items || [];
+                    const typeSelect = document.getElementById('editModelType');
+                    const typeFilter = document.getElementById('typeFilter');
+                    const currentType = typeSelect.value;
+                    const currentFilter = typeFilter.value;
+                    typeSelect.innerHTML = '<option value="">请选择模型类型</option>';
+                    typeFilter.innerHTML = '<option value="">全部类型</option>';
+                    modelTypes.forEach(t => {
+                        typeSelect.innerHTML += `<option value="${t.model_type}">${t.description || t.model_type}</option>`;
+                        typeFilter.innerHTML += `<option value="${t.model_type}">${t.description || t.model_type}</option>`;
+                    });
+                    if (currentType) typeSelect.value = currentType;
+                    if (currentFilter) typeFilter.value = currentFilter;
+                }
+            } catch (e) {
+                showToast('加载模型类型失败: ' + e.message, 'error');
+            }
+        }
+
+        function renderTypeDirList() {
+            const listEl = document.getElementById('typeDirList');
+            if (typeDirs.length === 0) {
+                listEl.innerHTML = '<p style="color: #a0a0a0; text-align: center;">暂无类型目录配置</p>';
+                return;
+            }
+            listEl.innerHTML = typeDirs.map(t => `
+                <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px; background: rgba(255,255,255,0.03); border-radius: 8px; margin-bottom: 8px;">
+                    <div>
+                        <div style="font-weight: 500; margin-bottom: 4px;">${t.model_type}</div>
+                        <div style="font-size: 12px; color: #a0a0a0;">
+                            <span style="background: rgba(255,255,255,0.1); padding: 2px 8px; border-radius: 4px; font-family: monospace;">${t.relative_dir}</span>
+                            ${t.description ? `<span style="margin-left: 8px;">${t.description}</span>` : ''}
+                        </div>
+                    </div>
+                    <div style="display: flex; gap: 8px;">
+                        <button class="btn btn-secondary" style="padding: 4px 12px; font-size: 12px;" onclick="editTypeDir('${t.model_type}')">编辑</button>
+                        <button class="btn btn-secondary" style="padding: 4px 12px; font-size: 12px; color: #f44336;" onclick="deleteTypeDir('${t.model_type}')">删除</button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function createTypeDir() {
+            const model_type = document.getElementById('newTypeName').value.trim();
+            const relative_dir = document.getElementById('newTypeDir').value.trim();
+            const description = document.getElementById('newTypeDesc').value.trim();
+
+            if (!model_type) {
+                showToast('请输入类型名称', 'error');
+                return;
+            }
+            if (!relative_dir) {
+                showToast('请输入相对目录', 'error');
+                return;
+            }
+
+            try {
+                const res = await fetch(`${API_BASE}/types`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ model_type, relative_dir, description: description || null })
+                });
+                const data = await res.json();
+                if (data.code === 'OK') {
+                    showToast('添加成功', 'success');
+                    document.getElementById('newTypeName').value = '';
+                    document.getElementById('newTypeDir').value = '';
+                    document.getElementById('newTypeDesc').value = '';
+                    await loadTypeDirs();
+                    await loadModelTypes();
+                } else {
+                    throw new Error(data.message);
+                }
+            } catch (e) {
+                showToast('添加失败: ' + e.message, 'error');
+            }
+        }
+
+        function editTypeDir(modelType) {
+            const t = typeDirs.find(x => x.model_type === modelType);
+            if (!t) return;
+            document.getElementById('editTypeOriginalName').value = modelType;
+            document.getElementById('editTypeName').value = t.model_type;
+            document.getElementById('editTypeDir').value = t.relative_dir;
+            document.getElementById('editTypeDesc').value = t.description || '';
+            document.getElementById('editTypeDirModal').classList.add('active');
+        }
+
+        async function saveTypeDir() {
+            const modelType = document.getElementById('editTypeOriginalName').value;
+            const relative_dir = document.getElementById('editTypeDir').value.trim();
+            const description = document.getElementById('editTypeDesc').value.trim();
+
+            if (!relative_dir) {
+                showToast('请输入相对目录', 'error');
+                return;
+            }
+
+            try {
+                const res = await fetch(`${API_BASE}/types/${encodeURIComponent(modelType)}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ relative_dir, description: description || null })
+                });
+                const data = await res.json();
+                if (data.code === 'OK') {
+                    showToast('保存成功', 'success');
+                    closeModal('editTypeDirModal');
+                    await loadTypeDirs();
+                    await loadModelTypes();
+                } else {
+                    throw new Error(data.message);
+                }
+            } catch (e) {
+                showToast('保存失败: ' + e.message, 'error');
+            }
+        }
+
+        async function deleteTypeDir(modelType) {
+            if (!confirm(`确定要删除类型 "${modelType}" 吗？`)) return;
+            try {
+                const res = await fetch(`${API_BASE}/types/${encodeURIComponent(modelType)}`, {
+                    method: 'DELETE',
+                    credentials: 'include'
+                });
+                const data = await res.json();
+                if (data.code === 'OK') {
+                    showToast('删除成功', 'success');
+                    await loadTypeDirs();
+                    await loadModelTypes();
+                } else {
+                    throw new Error(data.message);
+                }
+            } catch (e) {
+                showToast('删除失败: ' + e.message, 'error');
+            }
+        }
+
+        async function scanModels() {
+            showToast('开始扫描模型目录...', 'info');
+            try {
+                const res = await fetch(`${API_BASE}/scan`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include'
+                });
+                const data = await res.json();
+                
+                if (data.code === 'OK') {
+                    const result = data.data;
+                    scannedNewModels = result.new_models || [];
+                    
+                    let summaryHtml = `
+                        <div style="display: flex; gap: 16px; flex-wrap: wrap;">
+                            <div style="background: rgba(255,255,255,0.05); padding: 12px 16px; border-radius: 8px;">
+                                <div style="font-size: 24px; font-weight: 600;">${result.scanned}</div>
+                                <div style="font-size: 12px; color: #a0a0a0;">扫描文件</div>
+                            </div>
+                            <div style="background: rgba(255,255,255,0.05); padding: 12px 16px; border-radius: 8px;">
+                                <div style="font-size: 24px; font-weight: 600;">${result.skipped}</div>
+                                <div style="font-size: 12px; color: #a0a0a0;">已存在跳过</div>
+                            </div>
+                            <div style="background: rgba(255,152,0,0.2); padding: 12px 16px; border-radius: 8px;">
+                                <div style="font-size: 24px; font-weight: 600; color: #ff9800;">${scannedNewModels.length}</div>
+                                <div style="font-size: 12px; color: #a0a0a0;">新模型待确认</div>
+                            </div>
+                        </div>
+                    `;
+                    
+                    if (result.errors && result.errors.length > 0) {
+                        summaryHtml += `<div style="margin-top: 12px; color: #f44336; font-size: 12px;">错误: ${result.errors.join(', ')}</div>`;
+                    }
+                    
+                    document.getElementById('scanSummary').innerHTML = summaryHtml;
+                    
+                    if (scannedNewModels.length > 0) {
+                        const listHtml = scannedNewModels.map((m, i) => `
+                            <div style="display: flex; align-items: center; gap: 12px; padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px; margin-bottom: 8px;">
+                                <input type="checkbox" id="newModel${i}" checked style="width: 18px; height: 18px;">
+                                <div style="flex: 1;">
+                                    <div style="font-weight: 500;">${m.model_name}</div>
+                                    <div style="font-size: 12px; color: #a0a0a0;">
+                                        ${getModelTypeLabel(m.model_type)} · ${formatFileSize(m.size_bytes)}
+                                    </div>
+                                    ${m.relative_path ? `<div style="font-size: 11px; color: #666; font-family: monospace;">${m.relative_path}</div>` : ''}
+                                </div>
+                            </div>
+                        `).join('');
+                        document.getElementById('newModelsList').innerHTML = listHtml;
+                        document.getElementById('scanNewModels').style.display = 'block';
+                        document.getElementById('confirmScanBtn').style.display = 'inline-block';
+                    } else {
+                        document.getElementById('scanNewModels').style.display = 'none';
+                        document.getElementById('confirmScanBtn').style.display = 'none';
+                    }
+                    
+                    document.getElementById('scanResultModal').classList.add('active');
+                } else {
+                    throw new Error(data.message);
+                }
+            } catch (e) {
+                showToast('扫描失败: ' + e.message, 'error');
+            }
+        }
+
+        function showProgressModal(total) {
+            document.getElementById('batchProgressText').textContent = '准备中...';
+            document.getElementById('batchProgressPercent').textContent = '0%';
+            document.getElementById('batchProgressBar').style.width = '0%';
+            document.getElementById('batchProgressBarText').textContent = '';
+            document.getElementById('batchCurrentFileName').textContent = '-';
+            document.getElementById('batchSuccessCount').textContent = '0';
+            document.getElementById('batchFailedCount').textContent = '0';
+            document.getElementById('batchRemainingCount').textContent = total;
+            document.getElementById('batchProgressFooter').style.display = 'none';
+            document.getElementById('progressModal').classList.add('active');
+        }
+
+        function updateProgress(current, total, currentFile, success, failed) {
+            const percent = Math.round((current / total) * 100);
+            document.getElementById('batchProgressText').textContent = `正在处理 ${current}/${total}`;
+            document.getElementById('batchProgressPercent').textContent = `${percent}%`;
+            document.getElementById('batchProgressBar').style.width = `${percent}%`;
+            document.getElementById('batchProgressBarText').textContent = `${current}/${total}`;
+            document.getElementById('batchCurrentFileName').textContent = currentFile || '-';
+            document.getElementById('batchSuccessCount').textContent = success;
+            document.getElementById('batchFailedCount').textContent = failed;
+            document.getElementById('batchRemainingCount').textContent = total - current;
+        }
+
+        function completeProgress(success, failed) {
+            const total = success + failed;
+            document.getElementById('batchProgressText').textContent = '处理完成';
+            document.getElementById('batchProgressPercent').textContent = '100%';
+            document.getElementById('batchProgressBar').style.width = '100%';
+            document.getElementById('batchProgressBarText').textContent = `${total}/${total}`;
+            document.getElementById('batchCurrentFileName').textContent = '-';
+            document.getElementById('batchSuccessCount').textContent = success;
+            document.getElementById('batchFailedCount').textContent = failed;
+            document.getElementById('batchRemainingCount').textContent = '0';
+            document.getElementById('batchProgressFooter').style.display = 'block';
+        }
+
+        function closeProgressModal() {
+            document.getElementById('progressModal').classList.remove('active');
+        }
+
+        document.getElementById('confirmScanBtn').addEventListener('click', async () => {
+            const selectedModels = [];
+            for (let i = 0; i < scannedNewModels.length; i++) {
+                const checkbox = document.getElementById(`newModel${i}`);
+                if (checkbox && checkbox.checked) {
+                    selectedModels.push(scannedNewModels[i]);
+                }
+            }
+            
+            if (selectedModels.length === 0) {
+                showToast('请选择要注册的模型', 'error');
+                return;
+            }
+            
+            closeModal('scanResultModal');
+            showProgressModal(selectedModels.length);
+            
+            try {
+                const response = await fetch(`${API_BASE}/batch-create-pending`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        models: selectedModels.map(m => ({
+                            model_name: m.model_name,
+                            model_type: m.model_type,
+                            source_path: m.source_path,
+                            size_bytes: m.size_bytes,
+                            relative_dir: m.relative_dir
+                        }))
+                    })
+                });
+                
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+                
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    
+                    buffer += decoder.decode(value, { stream: true });
+                    
+                    const messages = buffer.split('\n\n');
+                    buffer = messages.pop() || '';
+                    
+                    for (const message of messages) {
+                        if (message.startsWith('data: ')) {
+                            try {
+                                const data = JSON.parse(message.slice(6));
+                                
+                                if (data.type === 'start') {
+                                    updateProgress(0, data.total, '-', 0, 0);
+                                } else if (data.type === 'progress') {
+                                    const success = data.results.filter(r => r.success).length;
+                                    const failed = data.results.filter(r => !r.success).length;
+                                    updateProgress(data.current, data.total, data.current_file, success, failed);
+                                } else if (data.type === 'complete') {
+                                    completeProgress(data.success, data.failed);
+                                    loadModels();
+                                }
+                            } catch (e) {
+                                console.error('Failed to parse SSE data:', e);
+                            }
+                        }
+                    }
+                }
+            } catch (e) {
+                closeProgressModal();
+                showToast('注册模型失败: ' + e.message, 'error');
+            }
+        });
+
+        function showToast(message, type = 'info') {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.className = `toast ${type} show`;
+            setTimeout(() => {
+                toast.classList.remove('show');
+            }, 3000);
+        }
+
+        init();
+    </script>
+</body>
+</html>

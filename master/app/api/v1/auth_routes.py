@@ -73,7 +73,8 @@ def _to_absolute_url(request: Request, target: str) -> str:
 
 def _build_sso_logout_url(request: Request, return_to: str) -> str:
     settings = get_settings()
-    logout_base = f"{settings.auth.SSO_BASE_URL.rstrip('/')}/{settings.auth.SSO_LOGOUT_PATH.lstrip('/')}"
+    sso_browser_url = settings.auth.SSO_BROWSER_URL or settings.auth.SSO_BASE_URL
+    logout_base = f"{sso_browser_url.rstrip('/')}/{settings.auth.SSO_LOGOUT_PATH.lstrip('/')}"
     callback = _to_absolute_url(request, return_to)
     return _merge_query_params(
         logout_base,
@@ -221,6 +222,9 @@ def auth_sso_login(
     if not auth_url or not sso_state:
         raise AppError(code="AUTH_FAILED", message="SSO 授权地址获取失败", status_code=502)
     auth_url = _force_sso_reauth_url(str(auth_url), force_login)
+    sso_browser_url = settings.auth.SSO_BROWSER_URL
+    if sso_browser_url:
+        auth_url = auth_url.replace(settings.auth.SSO_BASE_URL, sso_browser_url)
     temp_session = {
         "sso_state": sso_state,
         "redirect_path": _normalize_redirect_path(redirect_path),
@@ -282,13 +286,13 @@ def auth_sso_callback(request: Request, code: str, state: str) -> RedirectRespon
             session_user = {}
     else:
         session_user = {}
-    _logger.info(f"[SSO DEBUG] token_payload: {token_payload}")
-    _logger.info(f"[SSO DEBUG] user_payload: {user_payload}")
-    _logger.info(f"[SSO DEBUG] session_user: {session_user}")
+    # _logger.info(f"[SSO DEBUG] token_payload: {token_payload}")
+    # _logger.info(f"[SSO DEBUG] user_payload: {user_payload}")
+    # _logger.info(f"[SSO DEBUG] session_user: {session_user}")
     merged_user = _merge_user_payloads(token_payload, user_payload, session_user)
-    _logger.info(f"[SSO DEBUG] merged_user: {merged_user}")
-    _logger.info(f"[SSO DEBUG] roles: {merged_user.get('roles')}")
-    _logger.info(f"[SSO DEBUG] permissions: {merged_user.get('permissions') or merged_user.get('authorities')}")
+    # _logger.info(f"[SSO DEBUG] merged_user: {merged_user}")
+    # _logger.info(f"[SSO DEBUG] roles: {merged_user.get('roles')}")
+    # _logger.info(f"[SSO DEBUG] permissions: {merged_user.get('permissions') or merged_user.get('authorities')}")
     resolved_user_id = _first_non_empty(merged_user, "user_id", "userId", "id", "username")
     if not resolved_user_id:
         raise AppError(code="AUTH_FAILED", message="SSO 用户信息缺少 user_id", status_code=401)
@@ -302,8 +306,8 @@ def auth_sso_callback(request: Request, code: str, state: str) -> RedirectRespon
         auth_source="sso",
         session_id=session_id,
     )
-    _logger.info(f"[SSO DEBUG] principal.roles: {principal.roles}")
-    _logger.info(f"[SSO DEBUG] principal.permissions: {principal.permissions}")
+    # _logger.info(f"[SSO DEBUG] principal.roles: {principal.roles}")
+    # _logger.info(f"[SSO DEBUG] principal.permissions: {principal.permissions}")
     response = RedirectResponse(url=redirect_path, status_code=302)
     _clear_sso_temp_cookie(response)
     write_session_cookie(response, principal)

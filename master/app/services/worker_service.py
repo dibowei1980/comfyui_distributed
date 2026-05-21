@@ -9,11 +9,15 @@ from sqlalchemy.orm import Session
 
 from master.app.core.auth import hash_worker_token
 from master.app.core.errors import AppError
+from master.app.core.ws_manager import push_dispatch_to_worker_sync, ws_manager
 from master.app.db.session import SessionLocal
 from master.app.repositories.task_repo import TaskRepository
 from master.app.repositories.worker_repo import WorkerRepository
+from master.app.utils.input_storage_signature import read_input_storage_lock
+from master.app.utils.model_storage_signature import read_model_storage_lock
 from shared.config import get_settings
-from shared.timezone import ensure_utc8, now_utc, now_utc8, parse_datetime_utc8
+from shared.storage.factory import build_storage_gateway
+from shared.timezone import ensure_utc8, now_utc, parse_datetime_utc8
 
 
 @dataclass
@@ -473,6 +477,18 @@ class WorkerService:
         self.task_repo = TaskRepository(db)
         self.settings = get_settings()
         self.logger = logging.getLogger("master")
+        self._model_storage_signature: dict | None = None
+        self._input_storage_signature: dict | None = None
+
+    def _get_model_storage_signature(self) -> dict | None:
+        if self._model_storage_signature is None:
+            self._model_storage_signature = read_model_storage_lock()
+        return self._model_storage_signature
+
+    def _get_input_storage_signature(self) -> dict | None:
+        if self._input_storage_signature is None:
+            self._input_storage_signature = read_input_storage_lock()
+        return self._input_storage_signature
 
     def _resolve_status(
         self,
@@ -509,6 +525,8 @@ class WorkerService:
             limit=int(self.settings.api.REQUEUE_BATCH_SIZE),
         )
         for record in expired_records:
+            if ws_manager.is_connected(record.worker_id):
+                continue
             worker = self.worker_repo.get_by_worker_id(record.worker_id)
             task = self.task_repo.get_by_id(int(record.task_id))
             if worker is None or task is None:
@@ -527,14 +545,18 @@ class WorkerService:
                 reason=f"ack timeout >= {timeout_sec}s",
             )
 
-    def _build_dispatch_task(self, task: object) -> dict:
+    def _build_dispatch_task(self, task: object, worker: object) -> dict:
         task_id = int(getattr(task, "id"))
         workflow_json = getattr(task, "workflow_json")
         runtime = workflow_json.get("runtime") if isinstance(workflow_json, dict) else {}
+        webapp_node_info = getattr(task, "webapp_node_info") or []
+        input_delivery_mode = getattr(worker, "input_delivery_mode", None)
+        if input_delivery_mode != "nodeinfo_base64":
+            webapp_node_info = self._strip_file_content_from_node_info(webapp_node_info)
         return {
             "task_id": str(task_id),
             "webapp_id": getattr(task, "webapp_id"),
-            "webapp_node_info": getattr(task, "webapp_node_info") or [],
+            "webapp_node_info": webapp_node_info,
             "workflow_json": workflow_json,
             "input_files": getattr(task, "input_files") or [],
             "priority": int(getattr(task, "priority") or 0),
@@ -551,19 +573,50 @@ class WorkerService:
             "callback_url": str((runtime or {}).get("callback_url") or ""),
             "dispatch_status": "dispatched",
             "remote_task_id": getattr(task, "remote_task_id", None),
+            "model_storage_signature": self._get_model_storage_signature(),
+            "input_storage_signature": self._get_input_storage_signature(),
         }
 
+    @staticmethod
+    def _strip_file_content_from_node_info(node_info_list: list[dict]) -> list[dict]:
+        if not node_info_list:
+            return node_info_list
+        result: list[dict] = []
+        for item in node_info_list:
+            if not isinstance(item, dict):
+                result.append(item)
+                continue
+            payload = dict(item)
+            payload.pop("fileContent", None)
+            result.append(payload)
+        return result
+
     def _dispatch_batch_for_worker(self, worker_id: str, trigger: str) -> tuple[object, dict]:
-        worker = self.worker_repo.get_by_worker_id(worker_id)
-        if worker is None:
-            raise AppError(code="WORKER_NOT_FOUND", message=f"worker {worker_id} not found", status_code=404)
-        if worker.status == "cache_blocked":
-            return worker, {"code": "CACHE_FULL_PINNED", "task": None, "tasks": [], "trigger": trigger}
-        if worker.status != "online":
-            return worker, {"code": "WORKER_OFFLINE", "task": None, "tasks": [], "trigger": trigger}
-        capacity = max(0, int(worker.max_concurrency or 0) - int(worker.current_task_count or 0))
+        worker_state = ws_manager.get_state_object(worker_id)
+        worker = None
+        
+        if worker_state is not None and worker_state.can_dispatch():
+            capacity = worker_state.get_capacity()
+        else:
+            worker = self.worker_repo.get_by_worker_id(worker_id)
+            if worker is None:
+                raise AppError(code="WORKER_NOT_FOUND", message=f"worker {worker_id} not found", status_code=404)
+            if worker.status == "cache_blocked":
+                return worker, {"code": "CACHE_FULL_PINNED", "task": None, "tasks": [], "trigger": trigger}
+            if worker.status != "online":
+                return worker, {"code": "WORKER_OFFLINE", "task": None, "tasks": [], "trigger": trigger}
+            capacity = max(0, int(worker.max_concurrency or 0) - int(worker.current_task_count or 0))
+        
         if capacity <= 0:
+            if worker is None:
+                worker = self.worker_repo.get_by_worker_id(worker_id)
             return worker, {"code": "MAX_CONCURRENCY_REACHED", "task": None, "tasks": [], "trigger": trigger}
+        
+        if worker is None:
+            worker = self.worker_repo.get_by_worker_id(worker_id)
+            if worker is None:
+                raise AppError(code="WORKER_NOT_FOUND", message=f"worker {worker_id} not found", status_code=404)
+        
         tasks: list[dict] = []
         dispatch_batch = int(self.settings.api.DISPATCH_BATCH_SIZE)
         if trigger == "poll":
@@ -609,7 +662,7 @@ class WorkerService:
                     created_at=ensure_utc8(getattr(task, "created_at", None)),
                     dispatched_at=ensure_utc8(getattr(task, "assigned_at", None)),
                 )
-            tasks.append(self._build_dispatch_task(task))
+            tasks.append(self._build_dispatch_task(task, worker))
         if tasks:
             return worker, {"code": "OK", "task": tasks[0], "tasks": tasks, "trigger": trigger}
         return worker, {"code": "NO_TASK", "task": None, "tasks": [], "trigger": trigger}
@@ -622,6 +675,8 @@ class WorkerService:
         max_concurrency: int,
         gpus: list[dict],
         token: str,
+        input_delivery_mode: str | None = None,
+        model_delivery_mode: str | None = None,
     ) -> dict:
         hashed = hash_worker_token(token) if token else ""
         worker = self.worker_repo.register_worker(
@@ -631,8 +686,21 @@ class WorkerService:
             max_concurrency=max_concurrency,
             auth_token_hash=hashed,
             gpus=gpus,
+            input_delivery_mode=input_delivery_mode,
+            model_delivery_mode=model_delivery_mode,
         )
-        return {"worker_id": worker.worker_id, "status": worker.status}
+        ws_manager.init_state(
+            worker_id=worker.worker_id,
+            max_concurrency=max_concurrency,
+            input_delivery_mode=input_delivery_mode or "nodeinfo_base64",
+            model_delivery_mode=model_delivery_mode or "nodeinfo_base64",
+        )
+        return {
+            "worker_id": worker.worker_id,
+            "status": worker.status,
+            "model_storage_signature": self._get_model_storage_signature(),
+            "input_storage_signature": self._get_input_storage_signature(),
+        }
 
     def heartbeat(
         self,
@@ -710,6 +778,8 @@ class WorkerService:
             },
             "dispatch": dispatch,
             "cancel_tasks": cancel_tasks,
+            "input_storage_signature": self._get_input_storage_signature(),
+            "model_storage_signature": self._get_model_storage_signature(),
         }
 
     def report_state(
@@ -922,4 +992,57 @@ class WorkerService:
             remote_task_id=remote_task_id,
         )
         _dispatch_tracker.clear(task_id=int(task.id))
+
+        if status in {"completed", "failed", "cancelled"}:
+            self._cleanup_task_input_files(task_id=str(task.id), input_files=task.input_files)
+
         return {"task_id": str(updated.id), "status": updated.status}
+
+    def _cleanup_task_input_files(self, task_id: str, input_files: list[dict] | None) -> None:
+        if not input_files:
+            gateway = build_storage_gateway(self.settings)
+            return
+
+        gateway = build_storage_gateway(self.settings)
+        for item in input_files:
+            if not isinstance(item, dict):
+                continue
+            filename = str(item.get("fileName", "")).strip()
+            if not filename:
+                continue
+            gateway.delete_input(task_id, filename)
+
+    def upload_output(self, task_id: int, filename: str, file: Any) -> dict:
+        task = self.task_repo.get_by_id(task_id)
+        if task is None:
+            raise AppError(code="TASK_NOT_FOUND", message=f"task {task_id} not found", status_code=404)
+        gateway = build_storage_gateway(self.settings)
+        content = file.file.read()
+        from io import BytesIO
+
+        stored = gateway.save_output(str(task_id), filename, BytesIO(content))
+        return {
+            "filename": stored.filename,
+            "size_bytes": stored.size_bytes,
+            "sha256": stored.sha256,
+        }
+
+    def trigger_dispatch_push(self) -> int:
+        pushed = 0
+        dispatchable = ws_manager.get_dispatchable_workers()
+        self.logger.info(f"trigger_dispatch_push: dispatchable_workers={dispatchable}")
+        if not dispatchable:
+            return 0
+        for worker_id in dispatchable:
+            try:
+                _, dispatch = self._dispatch_batch_for_worker(worker_id, trigger="ws_push")
+                code = dispatch.get("code")
+                tasks_count = len(dispatch.get("tasks", []))
+                self.logger.info(f"trigger_dispatch_push: worker={worker_id}, code={code}, tasks={tasks_count}")
+                if dispatch.get("code") == "OK" and dispatch.get("tasks"):
+                    if push_dispatch_to_worker_sync(worker_id, dispatch):
+                        pushed += len(dispatch.get("tasks", []))
+            except Exception as e:
+                self.logger.warning(f"Failed to push dispatch to worker {worker_id}: {e}")
+        return pushed
+

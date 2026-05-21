@@ -32,4 +32,9 @@ class JsonLogFormatter(logging.Formatter):
             "event": getattr(record, "event", record.name),
             "message": self._sanitize(record.getMessage()),
         }
+        extra_fields = {"release_ms", "push_ms", "duration_ms", "stage", "temp_files_count", "outputs", "via", "remote_task_id", "total_prepare_ms"}
+        for field in extra_fields:
+            value = getattr(record, field, None)
+            if value is not None:
+                payload[field] = value
         return json.dumps(payload, ensure_ascii=False)

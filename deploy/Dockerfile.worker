@@ -1,0 +1,18 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /workspace
+
+COPY pyproject.toml ./
+COPY worker ./worker
+COPY shared ./shared
+COPY master/__init__.py ./master/__init__.py
+COPY master/app/__init__.py ./master/app/__init__.py
+COPY master/app/schemas ./master/app/schemas
+
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir .
+
+CMD ["python", "-m", "worker.main"]

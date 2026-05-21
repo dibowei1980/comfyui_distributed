@@ -21,6 +21,8 @@ class WorkerRepository:
         max_concurrency: int,
         auth_token_hash: str,
         gpus: list[dict],
+        input_delivery_mode: str | None = None,
+        model_delivery_mode: str | None = None,
     ) -> Worker:
         worker = self.get_by_worker_id(worker_id)
         now = now_utc()
@@ -37,6 +39,8 @@ class WorkerRepository:
                 auth_token_hash=auth_token_hash,
                 last_heartbeat=now,
                 consecutive_timeout_count=0,
+                input_delivery_mode=input_delivery_mode,
+                model_delivery_mode=model_delivery_mode,
             )
             self.db.add(worker)
             self.db.flush()
@@ -48,6 +52,10 @@ class WorkerRepository:
             worker.auth_token_hash = auth_token_hash
             worker.last_heartbeat = now
             worker.consecutive_timeout_count = 0
+            if input_delivery_mode is not None:
+                worker.input_delivery_mode = input_delivery_mode
+            if model_delivery_mode is not None:
+                worker.model_delivery_mode = model_delivery_mode
             self.db.add(worker)
             self.db.flush()
         existing_gpu_rows = self._existing_gpu_row_map(worker.id)
@@ -109,7 +117,7 @@ class WorkerRepository:
             if model_cache_items is not None:
                 self.db.execute(delete(WorkerModelCache).where(WorkerModelCache.worker_id == worker.id))
                 if model_cache_items:
-                    self.db.add_all(self._build_worker_model_cache_rows(worker_id, model_cache_items))
+                    self.db.add_all(self._build_worker_model_cache_rows(worker.id, model_cache_items))
             self.db.commit()
             self.db.refresh(worker)
         return worker
@@ -257,3 +265,9 @@ class WorkerRepository:
         if workers:
             self.db.commit()
         return offline_count
+
+    def reset_all_task_counts(self) -> int:
+        result = self.db.execute(
+            Worker.__table__.update().values(current_task_count=0)
+        )
+        return result.rowcount

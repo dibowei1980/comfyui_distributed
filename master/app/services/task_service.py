@@ -21,6 +21,19 @@ from shared.timezone import ensure_utc8, isoformat_utc8, now_utc
 logger = logging.getLogger("master.task_service")
 
 
+def trigger_dispatch_push_after_task() -> None:
+    try:
+        from master.app.db.session import SessionLocal
+        from master.app.repositories.worker_repo import WorkerRepository
+        from master.app.services.worker_service import WorkerService
+
+        with SessionLocal() as db:
+            service = WorkerService(db)
+            service.trigger_dispatch_push()
+    except Exception as e:
+        logger.warning(f"Failed to trigger dispatch push: {e}")
+
+
 class TaskService:
     _WEBAPP_RUN_MODE_TO_VRAM_MB = {
         "8g": 8 * 1024,
@@ -64,6 +77,7 @@ class TaskService:
                 detail=payload,
             )
         )
+        self.db.flush()
         getattr(logger, level)(event, extra=payload)
 
     def _gpu_is_dispatchable(
@@ -207,11 +221,12 @@ class TaskService:
             raise ValidationAppError(error_message)
         return candidate
 
-    def _inline_webapp_file_content(self, node_info_list: list[dict]) -> list[dict]:
+    def _inline_webapp_file_content(self, node_info_list: list[dict]) -> tuple[list[dict], list[dict]]:
         if not node_info_list:
-            return []
+            return [], []
         gateway = build_storage_gateway(self.settings)
         prepared: list[dict] = []
+        collected_files: list[dict] = []
         for item in node_info_list:
             if not isinstance(item, dict):
                 continue
@@ -238,7 +253,10 @@ class TaskService:
             except ValidationAppError:
                 payload["originalFilename"] = safe_name
             prepared.append(payload)
-        return prepared
+            node_id = str(payload.get("nodeId", "")).strip()
+            field_name = payload.get("fieldName")
+            collected_files.append({"nodeId": node_id, "fieldName": field_name, "fileName": safe_name})
+        return prepared, collected_files
 
     def submit_task(
         self,
@@ -271,6 +289,7 @@ class TaskService:
             )
         except IntegrityError as exc:
             raise AppError(code="VALIDATION_ERROR", message=str(exc), status_code=400) from exc
+        trigger_dispatch_push_after_task()
         return int(task.id), replay
 
     def submit_webapp_task(
@@ -294,14 +313,14 @@ class TaskService:
         updated, node_errors = self.override_applier.apply_with_node_errors(workflow, node_info_list)
         if node_errors and self.settings.api.MAPPING_STRICT_MODE:
             raise ValidationAppError("node mapping failed", node_errors=node_errors)
-        prepared_node_info = self._inline_webapp_file_content(node_info_list)
+        prepared_node_info, collected_input_files = self._inline_webapp_file_content(node_info_list)
         required_vram_mb = self._resolve_webapp_required_vram_mb(workflow_row.run_mode)
         self._ensure_webapp_task_has_eligible_worker(webapp_id=webapp_id, required_vram_mb=required_vram_mb)
         task_id, replay = self.submit_task(
             workflow_json=updated,
             webapp_id=webapp_id,
             webapp_node_info=prepared_node_info,
-            input_files=None,
+            input_files=collected_input_files or None,
             priority=priority,
             client_request_id=client_request_id,
             submitted_by_user_id=requester_user_id,
@@ -424,6 +443,9 @@ class TaskService:
                     if item.assigned_worker_id
                     else None,
                     "created_at": isoformat_utc8(item.created_at),
+                    "assigned_at": isoformat_utc8(item.assigned_at) if item.assigned_at else None,
+                    "started_at": isoformat_utc8(item.started_at) if item.started_at else None,
+                    "completed_at": isoformat_utc8(item.completed_at) if item.completed_at else None,
                     "priority": item.priority,
                     "retry_count": item.retry_count,
                     "max_retries": item.max_retries,

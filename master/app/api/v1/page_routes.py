@@ -54,6 +54,20 @@ def webapp_manage_page(request: Request):
     return HTMLResponse(html)
 
 
+@router.get("/webapp/models-page", response_class=HTMLResponse)
+def webapp_models_page(request: Request):
+    try:
+        resolve_user_principal_from_request(request=request)
+    except AppError:
+        return RedirectResponse(url="/api/v1/webapp/login-page", status_code=302)
+    settings = get_settings()
+    html = render_template(
+        "models.html",
+        AUTH_MODE=settings.auth.AUTH_MODE,
+    )
+    return HTMLResponse(html)
+
+
 @router.get("/webapp/run-page", response_class=HTMLResponse)
 def webapp_run_page() -> HTMLResponse:
     settings = get_settings()

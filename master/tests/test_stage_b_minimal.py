@@ -15,7 +15,8 @@ class StageBMinimalTests(unittest.TestCase):
     def test_main_routes_include_stage_b_endpoints(self):
         """验证主应用已挂载 Stage B 关键 API 路由。"""
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ["STORAGE_SHARED_ROOT"] = tmpdir
+            os.environ["STORAGE_FILE_MODEL_ROOT"] = tmpdir
+            os.environ["STORAGE_FILE_INPUT_ROOT"] = tmpdir
             get_settings.cache_clear()
             main_module = importlib.import_module("master.app.main")
             main_module = importlib.reload(main_module)

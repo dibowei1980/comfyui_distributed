@@ -24,7 +24,7 @@ class ResourceService:
         if len(content) > self.settings.api.UPLOAD_MAX_SIZE_MB * 1024 * 1024:
             raise ValidationAppError(f"file size exceeds limit {self.settings.api.UPLOAD_MAX_SIZE_MB}MB")
         new_name = f"{uuid.uuid4()}{ext}"
-        stored = self.gateway.save_input(task_id="resource", filename=new_name, file_stream=_BytesReader(content))
+        stored = self.gateway.save_input(task_id=None, filename=new_name, file_stream=_BytesReader(content))
         return {
             "fileName": stored.filename,
             "fileType": "IMAGE",

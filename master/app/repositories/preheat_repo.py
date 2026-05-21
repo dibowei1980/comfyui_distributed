@@ -12,15 +12,12 @@ class PreheatRepository:
         self.db = db
 
     def insert_report(self, plan_id: str, success: bool, detail: str | None) -> PreheatReport:
-        dialect = self.db.bind.dialect.name if self.db.bind is not None else ""
         row = PreheatReport(
             plan_id=plan_id,
             success=bool(success),
             detail=detail,
             reported_at=now_utc(),
         )
-        if dialect == "sqlite":
-            row.id = int(self.db.scalar(select(func.coalesce(func.max(PreheatReport.id), 0))) or 0) + 1
         self.db.add(row)
         self.db.commit()
         self.db.refresh(row)

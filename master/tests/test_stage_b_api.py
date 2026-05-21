@@ -32,7 +32,8 @@ class StageBApiTests(unittest.TestCase):
         source_db = Path(__file__).resolve().parents[2] / "comfyui.db"
         cls._test_db_path = cls._tmpdir_path / "test_stage_b_api.db"
         shutil.copy2(source_db, cls._test_db_path)
-        os.environ["STORAGE_SHARED_ROOT"] = cls._tmpdir_path.as_posix()
+        os.environ["STORAGE_FILE_MODEL_ROOT"] = (cls._tmpdir_path / "models").as_posix()
+        os.environ["STORAGE_FILE_INPUT_ROOT"] = (cls._tmpdir_path / "proxy_inputs").as_posix()
         os.environ["DB_DSN"] = f"sqlite:///{cls._test_db_path.as_posix()}"
         os.environ["WORKER_TOKEN"] = ""
         os.environ["ASSIGNED_EXPIRE_SEC"] = "10"
@@ -2639,7 +2640,7 @@ class StageBApiTests(unittest.TestCase):
                 "worker_id": "worker-affinity-1",
                 "model_cache_items": [
                     {
-                        "model_key": "models/hit-model.safetensors",
+                        "model_key": "checkpoints/hit-model.safetensors",
                         "status": "ready",
                         "ref_count": 0,
                         "pin": False,
@@ -2656,7 +2657,7 @@ class StageBApiTests(unittest.TestCase):
             json={
                 "client_request_id": "req-affinity-miss",
                 "priority": 10,
-                "workflow_json": {"nodes": [{"id": 201}], "required_models": ["models/miss-model.safetensors"]},
+                "workflow_json": {"nodes": [{"id": 201}], "required_models": ["miss-model.safetensors"]},
             },
         )
         hit_submit = self.client.post(
@@ -2664,7 +2665,7 @@ class StageBApiTests(unittest.TestCase):
             json={
                 "client_request_id": "req-affinity-hit",
                 "priority": 10,
-                "workflow_json": {"nodes": [{"id": 202}], "required_models": ["models/hit-model.safetensors"]},
+                "workflow_json": {"nodes": [{"id": 202}], "required_models": ["hit-model.safetensors"]},
             },
         )
         self.assertEqual(miss_submit.status_code, 200)
@@ -4608,7 +4609,8 @@ class StageBSsoAuthTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._env_keys = (
-            "STORAGE_SHARED_ROOT",
+            "STORAGE_FILE_MODEL_ROOT",
+            "STORAGE_FILE_INPUT_ROOT",
             "DB_DSN",
             "WORKER_TOKEN",
             "AUTH_MODE",
@@ -4623,7 +4625,8 @@ class StageBSsoAuthTests(unittest.TestCase):
         source_db = Path(__file__).resolve().parents[2] / "comfyui.db"
         cls._test_db_path = cls._tmpdir_path / "test_stage_b_sso.db"
         shutil.copy2(source_db, cls._test_db_path)
-        os.environ["STORAGE_SHARED_ROOT"] = cls._tmpdir_path.as_posix()
+        os.environ["STORAGE_FILE_MODEL_ROOT"] = (cls._tmpdir_path / "models").as_posix()
+        os.environ["STORAGE_FILE_INPUT_ROOT"] = (cls._tmpdir_path / "proxy_inputs").as_posix()
         os.environ["DB_DSN"] = f"sqlite:///{cls._test_db_path.as_posix()}"
         os.environ["WORKER_TOKEN"] = ""
         os.environ["AUTH_MODE"] = "sso"

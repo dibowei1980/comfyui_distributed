@@ -16,7 +16,20 @@ engine = create_engine(
     max_overflow=settings.db.DB_MAX_OVERFLOW,
     pool_recycle=settings.db.DB_POOL_RECYCLE_SEC,
     future=True,
+    connect_args={"timeout": 30} if settings.db.DB_DSN.startswith("sqlite") else {},
 )
+
+if engine.url.drivername.startswith("sqlite"):
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, connection_record) -> None:
+        del connection_record
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA cache_size=-64000")
+        cursor.close()
+
 if engine.url.drivername.startswith("postgresql"):
     @event.listens_for(engine, "connect")
     def _set_postgres_timezone(dbapi_connection, connection_record) -> None:
@@ -92,4 +105,23 @@ def archive_expired_tasks_once(retention_days: int, batch_size: int) -> int:
     )
     with engine.begin() as conn:
         result = conn.execute(sql, {"retention_days": retention_days, "batch_size": batch_size})
+    return result.rowcount or 0
+
+
+def purge_archived_tasks_once(purge_days: int, batch_size: int) -> int:
+    if engine.url.drivername.startswith("sqlite"):
+        return 0
+    sql = text(
+        """
+        DELETE FROM tasks_archive
+        WHERE id IN (
+            SELECT id FROM tasks_archive
+            WHERE archived_at < NOW() - make_interval(days => :purge_days)
+            ORDER BY archived_at ASC
+            LIMIT :batch_size
+        )
+        """
+    )
+    with engine.begin() as conn:
+        result = conn.execute(sql, {"purge_days": purge_days, "batch_size": batch_size})
     return result.rowcount or 0

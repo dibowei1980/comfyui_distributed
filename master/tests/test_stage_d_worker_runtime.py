@@ -44,11 +44,13 @@ class _FakeMasterClient:
         error_code: str | None = None,
         error_message: str | None = None,
         node_errors: dict | None = None,
+        remote_task_id: str | None = None,
     ) -> None:
         _ = outputs
         _ = error_code
         _ = error_message
         _ = node_errors
+        _ = remote_task_id
         self.reports.append((worker_id, status, progress))
         _ = task_id
 
@@ -71,9 +73,12 @@ class _FakeComfyClient:
         self.restore_calls.append((file_content_b64, original_filename))
         return "restored-input.png"
 
-    def run_webapp(self, *, webapp_id: str, node_info_list: list[dict], api_key: str) -> str:
+    def run_webapp(
+        self, *, webapp_id: str, node_info_list: list[dict], api_key: str, temp_files: list[str] | None = None
+    ) -> str:
         _ = webapp_id
         _ = api_key
+        _ = temp_files
         self.last_run_node_info = node_info_list
         return "remote-task-1"
 
@@ -100,17 +105,19 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
         cache_root.mkdir(parents=True, exist_ok=True)
         source_root.mkdir(parents=True, exist_ok=True)
         file_server_root.mkdir(parents=True, exist_ok=True)
-        os.environ["STORAGE_SHARED_ROOT"] = root.as_posix()
-        os.environ["MODEL_CACHE_ROOT"] = cache_root.as_posix()
+        model_root = file_server_root / "models"
+        input_root = file_server_root / "proxy_inputs"
+        model_root.mkdir(parents=True, exist_ok=True)
+        input_root.mkdir(parents=True, exist_ok=True)
         os.environ["MODEL_CACHE_SOURCE_ROOT"] = source_root.as_posix()
-        os.environ["STORAGE_FILE_SERVER_ROOT"] = file_server_root.as_posix()
-        os.environ["STORAGE_MODE"] = "master_proxy"
+        os.environ["MODEL_CACHE_ROOT"] = cache_root.as_posix()
+        os.environ["STORAGE_FILE_MODEL_ROOT"] = model_root.as_posix()
+        os.environ["STORAGE_FILE_INPUT_ROOT"] = input_root.as_posix()
         os.environ["WORKER_TOKEN"] = "worker-token-for-test"
         get_settings.cache_clear()
         settings = get_settings()
-        settings.storage.STORAGE_SHARED_ROOT = root.as_posix()
-        settings.storage.STORAGE_FILE_SERVER_ROOT = file_server_root.as_posix()
-        settings.storage.STORAGE_MODE = "master_proxy"
+        settings.storage.STORAGE_FILE_MODEL_ROOT = model_root.as_posix()
+        settings.storage.STORAGE_FILE_INPUT_ROOT = input_root.as_posix()
         settings.worker.MODEL_CACHE_ROOT = cache_root.as_posix()
         settings.worker.MODEL_CACHE_SOURCE_ROOT = source_root.as_posix()
         self._state_store = _WorkerRuntimeStateStore(root / "runtime_state.sqlite3")
@@ -155,7 +162,7 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
         completed = subprocess.CompletedProcess(
             args=["nvidia-smi"],
             returncode=0,
-            stdout="0, NVIDIA RTX 4090, 24564, 4096, 70, 66\n1, NVIDIA RTX 3090, 24576, 0, 0, N/A\n",
+            stdout="0, GPU-000, NVIDIA RTX 4090, 24564, 4096, 70, 66, 128\n1, GPU-001, NVIDIA RTX 3090, 24576, 0, 0, N/A, 128\n",
             stderr="",
         )
         with (
@@ -170,18 +177,24 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
                 {
                     "gpu_index": 0,
                     "gpu_name": "NVIDIA RTX 4090",
+                    "gpu_core_count": 128,
                     "total_memory_mb": 24564,
                     "used_memory_mb": 4096,
                     "utilization_percent": 70,
                     "temperature_c": 66,
+                    "process_count": 0,
+                    "processes": [],
                 },
                 {
                     "gpu_index": 1,
                     "gpu_name": "NVIDIA RTX 3090",
+                    "gpu_core_count": 128,
                     "total_memory_mb": 24576,
                     "used_memory_mb": 0,
                     "utilization_percent": 0,
                     "temperature_c": None,
+                    "process_count": 0,
+                    "processes": [],
                 },
             ],
         )
@@ -206,37 +219,8 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
         self.assertIs(loaded, fake_module)
         self.assertEqual(captured, [])
 
-    def test_master_proxy_input_uses_http_pull(self) -> None:
-        settings = get_settings()
-        settings.storage.STORAGE_MODE = "master_proxy"
-        runtime = _ModelCacheRuntime(self._state_store)
-        bindings = _WebappBindingStore(self._state_store)
-        fake_master = _FakeMasterClient()
-        fake_comfy = _FakeComfyClient()
-
-        _execute_one_task(
-            master=fake_master,
-            comfy=fake_comfy,
-            worker_id="worker-1",
-            task_id="task-http-pull",
-            workflow_json={"nodes": [{"id": 1, "inputs": {"prompt": "hello"}}]},
-            webapp_id="wa-http",
-            webapp_node_info=[],
-            input_files=[{"nodeId": "1", "fieldName": "image", "fileName": "input.png"}],
-            comfy_api_key="",
-            input_delivery_mode="restore_file_api",
-            model_cache_runtime=runtime,
-            webapp_bindings=bindings,
-        )
-
-        self.assertFalse(any(status == "failed" for _, status, _ in fake_master.reports))
-        self.assertEqual(fake_master.download_calls, [("task-http-pull", "input.png")])
-        self.assertEqual(len(fake_comfy.restore_calls), 1)
-        self.assertTrue(any(row.get("fieldValue") == "restored-input.png" for row in fake_comfy.last_run_node_info))
-
     def test_inline_webapp_image_is_restored_and_cleaned_up(self) -> None:
         settings = get_settings()
-        settings.storage.STORAGE_MODE = "master_proxy"
         settings.worker.DELETE_INPUT_FILES_AFTER_TASK = True
         runtime = _ModelCacheRuntime(self._state_store)
         bindings = _WebappBindingStore(self._state_store)
@@ -262,7 +246,7 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
             ],
             input_files=[],
             comfy_api_key="",
-            input_delivery_mode="restore_file_api",
+            input_delivery_mode="nodeinfo_base64",
             model_cache_runtime=runtime,
             webapp_bindings=bindings,
         )
@@ -271,21 +255,20 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
         self.assertEqual(len(fake_comfy.restore_calls), 1)
         self.assertEqual(fake_comfy.restore_calls[0][1], "demo.png")
         self.assertTrue(any(row.get("fieldValue") == "restored-input.png" for row in fake_comfy.last_run_node_info))
-        input_dir = Path(os.environ["STORAGE_FILE_SERVER_ROOT"]).joinpath("proxy_inputs", "task-inline-image")
+        input_dir = Path(os.environ["STORAGE_FILE_INPUT_ROOT"]).joinpath("task-inline-image")
         self.assertFalse(input_dir.exists())
 
-    def test_shared_mount_path_mode_uses_task_relative_input_path(self) -> None:
+    def test_path_mount_mode_uses_task_relative_input_path(self) -> None:
         settings = get_settings()
-        settings.storage.STORAGE_MODE = "shared_mount"
         settings.worker.DELETE_INPUT_FILES_AFTER_TASK = True
         runtime = _ModelCacheRuntime(self._state_store)
         bindings = _WebappBindingStore(self._state_store)
         fake_master = _FakeMasterClient()
         fake_comfy = _FakeComfyClient()
 
-        shared_input_dir = Path(os.environ["STORAGE_SHARED_ROOT"]).joinpath("inputs", "task-path-mount")
-        shared_input_dir.mkdir(parents=True, exist_ok=True)
-        shared_input_dir.joinpath("input.png").write_bytes(b"path-mount-image")
+        proxy_input_dir = Path(os.environ["STORAGE_FILE_INPUT_ROOT"]).joinpath("task-path-mount")
+        proxy_input_dir.mkdir(parents=True, exist_ok=True)
+        proxy_input_dir.joinpath("input.png").write_bytes(b"path-mount-image")
 
         _execute_one_task(
             master=fake_master,
@@ -307,7 +290,7 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
         self.assertTrue(
             any(row.get("fieldValue") == "task-path-mount/input.png" for row in fake_comfy.last_run_node_info)
         )
-        self.assertFalse(shared_input_dir.exists())
+        self.assertFalse(proxy_input_dir.exists())
 
     def test_worker_missing_error_triggers_reregister_and_retry(self) -> None:
         call_count = 0

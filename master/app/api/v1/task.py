@@ -6,7 +6,7 @@ from master.app.core.auth import UserPrincipal, resolve_user_principal_from_requ
 from master.app.core.errors import AppError
 from master.app.core.responses import ok
 from master.app.db.session import get_db
-from master.app.schemas.api_v1 import BatchDeleteTasksRequest, SubmitTaskRequest
+from master.app.schemas.api_v1 import SubmitTaskRequest
 from master.app.services.task_service import TaskService
 from shared.config import get_settings
 
@@ -153,41 +153,4 @@ def list_tasks(
             requester_user_id=principal.user_id,
             requester_permissions=list(principal.permissions),
         )
-    )
-
-
-@router.post("/tasks/batch-delete")
-def batch_delete_tasks(
-    payload: BatchDeleteTasksRequest,
-    actor: tuple[UserPrincipal | None, bool] = Depends(_resolve_task_actor),
-    db: Session = Depends(get_db),
-):
-    principal = _require_user_principal(actor)
-    service = TaskService(db)
-    return ok(
-        service.batch_delete_tasks(
-            payload.task_ids,
-            requester_user_id=principal.user_id,
-            requester_permissions=list(principal.permissions),
-        )
-    )
-
-
-@router.post("/tasks/batch-download")
-def batch_download_outputs(
-    payload: BatchDeleteTasksRequest,
-    actor: tuple[UserPrincipal | None, bool] = Depends(_resolve_task_actor),
-    db: Session = Depends(get_db),
-):
-    principal = _require_user_principal(actor)
-    service = TaskService(db)
-    zip_buffer = service.batch_download_outputs(
-        payload.task_ids,
-        requester_user_id=principal.user_id,
-        requester_permissions=list(principal.permissions),
-    )
-    return StreamingResponse(
-        zip_buffer,
-        media_type="application/zip",
-        headers={"Content-Disposition": "attachment; filename=tasks_outputs.zip"},
     )

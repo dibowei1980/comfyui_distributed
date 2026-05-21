@@ -35,6 +35,8 @@ class WorkerRegisterRequest(BaseModel):
     ip: str
     max_concurrency: int = Field(default=1, ge=1, le=16)
     gpus: list[WorkerGPUItem] = Field(default_factory=list)
+    input_delivery_mode: str | None = None
+    model_delivery_mode: str | None = None
 
 
 class WorkerHeartbeatRequest(BaseModel):

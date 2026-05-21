@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from master.app.core.responses import ok
+from master.app.core.ws_manager import ws_manager
 from master.app.db.session import get_db
 from master.app.models.entities import SchedulingLog, Task, WebappWorkflow, Worker, WorkerGPU, WorkerModelCache
 from master.app.services.worker_service import (
@@ -14,7 +15,7 @@ from master.app.services.worker_service import (
 )
 from shared.config import get_settings
 from shared.monotonic import get_liveness_tracker
-from shared.timezone import ensure_utc8, isoformat_utc8, now_utc
+from shared.timezone import ensure_utc8, isoformat_utc8, now_utc, parse_datetime_utc8
 
 router = APIRouter(tags=["scheduler"])
 
@@ -60,7 +61,7 @@ def scheduler_overview(
         worker_status_counts[status_key] = worker_status_counts.get(status_key, 0) + task_count
     worker_rows = list(db.scalars(select(Worker).order_by(Worker.worker_id.asc())))
     recent_rows = list(db.scalars(select(Task).order_by(Task.created_at.desc()).limit(safe_limit)))
-    recent_log_rows = list(db.scalars(select(SchedulingLog).order_by(SchedulingLog.created_at.desc()).limit(20)))
+    recent_log_rows = list(db.scalars(select(SchedulingLog).order_by(SchedulingLog.id.desc()).limit(20)))
     worker_row_ids = [int(item.id) for item in worker_rows]
     worker_gpu_rows: list[WorkerGPU] = []
     worker_cache_rows: list[WorkerModelCache] = []
@@ -153,13 +154,58 @@ def scheduler_overview(
             "is_overloaded": is_overloaded,
         }
 
+    def build_gpu_payload_from_dict(gpu: dict) -> dict:
+        total_memory_mb = int(gpu.get("total_memory_mb") or 0)
+        used_memory_mb = int(gpu.get("used_memory_mb") or 0)
+        utilization_percent = int(gpu.get("utilization_percent") or 0)
+        normal_since_raw = gpu.get("normal_since")
+        overload_since_raw = gpu.get("overload_since")
+        normal_since = parse_datetime_utc8(normal_since_raw)
+        overload_since = parse_datetime_utc8(overload_since_raw)
+        is_normal = bool(gpu.get("is_normal"))
+        is_overloaded = bool(gpu.get("is_overloaded"))
+        normal_duration_sec = (
+            max(0, int((now - normal_since).total_seconds()))
+            if normal_since is not None
+            else 0
+        )
+        overload_duration_sec = (
+            max(0, int((now - overload_since).total_seconds()))
+            if overload_since is not None
+            else 0
+        )
+        comfyui_running = bool(gpu.get("comfyui_running"))
+        comfy_queue_task_count = int(gpu.get("comfy_queue_task_count") or 0)
+        has_queued_tasks = comfyui_running and comfy_queue_task_count >= 1
+        return {
+            "gpu_index": int(gpu.get("gpu_index") or 0),
+            "gpu_name": gpu.get("gpu_name") or "",
+            "gpu_core_count": int(gpu["gpu_core_count"]) if gpu.get("gpu_core_count") is not None else None,
+            "total_memory_mb": total_memory_mb,
+            "used_memory_mb": used_memory_mb,
+            "utilization_percent": utilization_percent,
+            "temperature_c": gpu.get("temperature_c"),
+            "process_count": int(gpu.get("process_count") or 0),
+            "processes": gpu.get("processes") or [],
+            "comfyui_running": comfyui_running,
+            "comfy_queue_task_count": comfy_queue_task_count,
+            "has_queued_tasks": has_queued_tasks,
+            "normal_since": isoformat_utc8(normal_since) if normal_since is not None else None,
+            "normal_duration_sec": normal_duration_sec,
+            "is_normal": is_normal,
+            "overload_since": isoformat_utc8(overload_since) if overload_since is not None else None,
+            "overload_duration_sec": overload_duration_sec,
+            "is_overloaded": is_overloaded,
+        }
+
     tracker = get_liveness_tracker()
     for item in worker_rows:
         heartbeat_delay_sec: int | None = None
+        tracker_elapsed: float | None = None
         if tracker is not None:
-            elapsed = tracker.get_elapsed_seconds(item.worker_id)
-            if elapsed is not None:
-                heartbeat_delay_sec = max(0, int(elapsed))
+            tracker_elapsed = tracker.get_elapsed_seconds(item.worker_id)
+            if tracker_elapsed is not None:
+                heartbeat_delay_sec = max(0, int(tracker_elapsed))
         if heartbeat_delay_sec is None and item.last_heartbeat is not None:
             hb_utc = item.last_heartbeat
             if hb_utc.tzinfo is None:
@@ -179,7 +225,22 @@ def scheduler_overview(
         worker_row_id = int(item.id)
         active_task_count = active_task_count_by_worker.get(worker_row_id, 0)
         running_task_count = running_task_count_by_worker.get(worker_row_id, 0)
-        display_task_count = max(int(item.current_task_count or 0), active_task_count)
+        mem_state = ws_manager.get_state_object(item.worker_id)
+        if mem_state is not None:
+            display_task_count = mem_state.current_task_count
+            mem_gpus = mem_state.gpus if mem_state.gpus else None
+        else:
+            display_task_count = max(int(item.current_task_count or 0), active_task_count)
+            mem_gpus = None
+        if mem_gpus:
+            gpu_payloads = [build_gpu_payload_from_dict(gpu) for gpu in mem_gpus]
+            gpu_total_memory = sum(int(gpu.get("total_memory_mb") or 0) for gpu in mem_gpus)
+        else:
+            gpu_payloads = [build_gpu_payload(gpu) for gpu in gpu_by_worker.get(worker_row_id, [])]
+            gpu_total_memory = sum(
+                int(gpu.total_memory_mb or 0)
+                for gpu in gpu_by_worker.get(worker_row_id, [])
+            )
         if display_task_count > 0:
             busy_workers += 1
         workers_payload.append(
@@ -203,13 +264,13 @@ def scheduler_overview(
                 else None,
                 "heartbeat_delay_sec": heartbeat_delay_sec,
                 "heartbeat_timeout_sec": timeout_sec,
+                "tracker_elapsed_sec": int(tracker_elapsed) if tracker_elapsed is not None else None,
                 "cache_model_count": cache_count_by_worker.get(worker_row_id, 0),
                 "cache_total_bytes": cache_bytes_by_worker.get(worker_row_id, 0),
-                "gpus": [build_gpu_payload(gpu) for gpu in gpu_by_worker.get(worker_row_id, [])],
-                "gpu_total_memory_mb": sum(
-                    int(gpu.total_memory_mb or 0)
-                    for gpu in gpu_by_worker.get(worker_row_id, [])
-                ),
+                "gpus": gpu_payloads,
+                "gpu_total_memory_mb": gpu_total_memory,
+                "input_delivery_mode": item.input_delivery_mode,
+                "model_delivery_mode": item.model_delivery_mode,
             }
         )
     recent_tasks = []

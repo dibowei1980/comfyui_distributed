@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, UploadFile
 from sqlalchemy.orm import Session
 
 from master.app.core.auth import require_worker_token
@@ -6,8 +6,8 @@ from master.app.core.responses import ok
 from master.app.db.session import get_db
 from master.app.schemas.internal_v1 import (
     WorkerDispatchAckRequest,
-    WorkerHeartbeatRequest,
     WorkerGpuStatePushRequest,
+    WorkerHeartbeatRequest,
     WorkerPollRequest,
     WorkerRegisterRequest,
     WorkerStateReportRequest,
@@ -33,6 +33,8 @@ def register_worker(
             max_concurrency=payload.max_concurrency,
             gpus=[item.model_dump() for item in payload.gpus],
             token=token,
+            input_delivery_mode=payload.input_delivery_mode,
+            model_delivery_mode=payload.model_delivery_mode,
         )
     )
 
@@ -137,3 +139,14 @@ def report(task_id: int, payload: WorkerTaskReportRequest, db: Session = Depends
             remote_task_id=payload.remote_task_id,
         )
     )
+
+
+@router.post("/task/{task_id}/output/upload")
+def upload_output(
+    task_id: int,
+    filename: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    service = WorkerService(db)
+    return ok(service.upload_output(task_id=task_id, filename=filename, file=file))
