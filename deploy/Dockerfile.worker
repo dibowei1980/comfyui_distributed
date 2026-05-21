@@ -13,6 +13,7 @@ COPY master/app/__init__.py ./master/app/__init__.py
 COPY master/app/schemas ./master/app/schemas
 
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir .
+    pip install --no-cache-dir . && \
+    pip install --no-cache-dir pynvml
 
 CMD ["python", "-m", "worker.main"]

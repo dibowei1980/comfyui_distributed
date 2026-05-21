@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+
 import urllib.request
 import uuid
 import warnings
@@ -146,7 +147,24 @@ class _ComfyWebSocketClient:
                 node = msg_data.get("node")
                 if prompt_id and node is None:
                     with self._lock:
-                        self._task_status[prompt_id] = {"status": "completed"}
+                        entry = self._task_status.get(prompt_id, {})
+                        entry["status"] = "executing_done"
+                        self._task_status[prompt_id] = entry
+                        if prompt_id in self._task_events:
+                            self._task_events[prompt_id].set()
+
+            elif msg_type == "webapp_task_done":
+                prompt_id = msg_data.get("taskId")
+                task_status = msg_data.get("status")
+                if prompt_id:
+                    with self._lock:
+                        entry = self._task_status.get(prompt_id, {})
+                        entry["status"] = task_status or "completed"
+                        task_obj = msg_data.get("task") or {}
+                        output_files = task_obj.get("outputFiles") or []
+                        if output_files:
+                            entry["outputFiles"] = output_files
+                        self._task_status[prompt_id] = entry
                         if prompt_id in self._task_events:
                             self._task_events[prompt_id].set()
 
@@ -1857,7 +1875,7 @@ class _ComfyWebAppClient:
         if resp.status >= 400:
             raise _ExecutionFailure("WEBAPP_CANCEL_FAILED", f"status={resp.status}:{resp.raw[:200]!r}")
 
-    def download_output_file(self, *, task_id: str, filename: str) -> bytes:
+    def download_output_file(self, *, task_id: str, filename: str, subfolder: str = "", output_type: str = "output") -> bytes:
         safe_name = PurePath(filename).name
         if not safe_name or safe_name != filename or ".." in PurePath(filename).parts:
             raise RuntimeError("invalid_output_filename")
@@ -2134,10 +2152,12 @@ def _download_outputs(cfg: _TaskConfig, remote_task_id: str, output_files: list[
         filename = str(out.get("savedFilename") or out.get("filename") or "").strip()
         if not filename:
             continue
+        subfolder = str(out.get("subfolder", "")).strip()
+        output_type = str(out.get("type", "output")).strip() or "output"
         data: bytes | None = None
         for attempt in range(cfg.output_download_retry_times + 1):
             try:
-                data = cfg.comfy.download_output_file(task_id=remote_task_id, filename=filename)
+                data = cfg.comfy.download_output_file(task_id=remote_task_id, filename=filename, subfolder=subfolder, output_type=output_type)
                 break
             except Exception as exc:
                 if not _is_retryable_io_error(exc):
@@ -2147,13 +2167,14 @@ def _download_outputs(cfg: _TaskConfig, remote_task_id: str, output_files: list[
                 time.sleep(min(2**attempt, 8))
         if data is None:
             raise _ExecutionFailure("OUTPUT_DOWNLOAD_TIMEOUT", f"filename={filename}")
-        stored = cfg.gateway.save_output(cfg.task_id, PurePath(filename).name, io.BytesIO(data))
+        safe_name = PurePath(filename).name
+        cfg.master.upload_output(task_id=cfg.task_id, filename=safe_name, data=data)
         outputs.append(
             {
-                "filename": stored.filename,
-                "url": f"/api/v1/task/{cfg.task_id}/output/{stored.filename}",
-                "size_bytes": stored.size_bytes,
-                "sha256": stored.sha256,
+                "filename": safe_name,
+                "url": f"/api/v1/task/{cfg.task_id}/output/{safe_name}",
+                "size_bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
             }
         )
     return outputs
@@ -2195,10 +2216,22 @@ def _finalize_task(
         error_message=error_message,
     )
     if rt.remote_task_id:
-        try:
-            cfg.comfy.delete_task(task_id=rt.remote_task_id)
-        except Exception:
-            pass
+        should_delete = status != "completed" or (outputs and len(outputs) > 0)
+        if should_delete:
+            try:
+                cfg.comfy.delete_task(task_id=rt.remote_task_id)
+            except Exception:
+                pass
+        elif status == "completed":
+            logger.warning(
+                "webapp_task_kept_no_outputs",
+                extra={
+                    "event": "webapp_task_kept_no_outputs",
+                    "task_id": cfg.task_id,
+                    "remote_task_id": rt.remote_task_id,
+                    "worker_id": cfg.worker_id,
+                },
+            )
 
 
 def _poll_task_status(cfg: _TaskConfig, rt: _TaskRuntime) -> None:
@@ -2232,8 +2265,12 @@ def _poll_task_status(cfg: _TaskConfig, rt: _TaskRuntime) -> None:
                         if rt.mode == "path_mount":
                             outputs = _collect_outputs_path_mount(cfg, rt.remote_task_id)
                         else:
-                            remote = cfg.comfy.get_task(task_id=rt.remote_task_id) if rt.remote_task_id else None
-                            outputs = _download_outputs(cfg, rt.remote_task_id, (remote or {}).get("outputFiles") or [])
+                            ws_output_files = ws_status.get("outputFiles") or []
+                            if ws_output_files:
+                                outputs = _download_outputs(cfg, rt.remote_task_id, ws_output_files)
+                            else:
+                                remote = cfg.comfy.get_task(task_id=rt.remote_task_id) if rt.remote_task_id else None
+                                outputs = _download_outputs(cfg, rt.remote_task_id, (remote or {}).get("outputFiles") or [])
                         logger.info(
                             "task_completed",
                             extra={
@@ -2245,6 +2282,10 @@ def _poll_task_status(cfg: _TaskConfig, rt: _TaskRuntime) -> None:
                             },
                         )
                         _finalize_task(cfg, rt, "completed", progress=100, outputs=outputs)
+                        return
+                    if ws_status and ws_status.get("status") == "failed":
+                        error_msg = ws_status.get("error") or ws_status.get("errorMessage") or "webapp_task_done reported failure"
+                        _finalize_task(cfg, rt, "failed", error_code="WEBAPP_TASK_FAILED", error_message=str(error_msg))
                         return
                     ws_event.clear()
                     continue

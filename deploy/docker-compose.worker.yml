@@ -6,7 +6,13 @@ services:
     image: comfy-worker:latest
     container_name: comfy-worker
     restart: unless-stopped
-    network_mode: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     volumes:
       - /var/lib/comfy-model-cache:/var/lib/comfy-model-cache
       - /mnt/model-source:/mnt/model-source:ro
