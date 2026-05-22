@@ -47,7 +47,6 @@ class CreateWebappRequest(BaseModel):
     workflow_json: dict
     tags: list[str] | None = Field(default_factory=list)
     created_by: str | None = None
-    webapp_id: str | None = None
     run_mode: str | None = Field(default="8g", pattern=r"^(8g|16g|24g|32g|48g)$")
 
 

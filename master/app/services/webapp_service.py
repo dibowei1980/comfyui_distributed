@@ -1,3 +1,4 @@
+import random
 import re
 from typing import Any
 
@@ -452,24 +453,15 @@ class WebappService:
         created_by: str | None,
         owner_user_id: str,
         owner_username: str | None,
-        webapp_id: str | None = None,
         run_mode: str | None = None,
         tags: list[str] | None = None,
     ) -> dict:
         normalized_name = (name or "").strip()
         if not normalized_name:
             raise AppError(code="VALIDATION_ERROR", message="name invalid", status_code=400)
-        candidate = (webapp_id or "").strip()
-        if not candidate:
-            slug = re.sub(r"[^a-z0-9]+", "-", normalized_name.lower()).strip("-")
-            if not slug:
-                slug = "webapp"
-            base = f"wa-{slug}"
-            candidate = base
-            index = 2
-            while self.repo.get_workflow(candidate) is not None:
-                candidate = f"{base}-{index}"
-                index += 1
+        candidate = "".join(random.choices("0123456789", k=24))
+        while self.repo.get_workflow(candidate) is not None:
+            candidate = "".join(random.choices("0123456789", k=24))
         return self.rebuild_mapping(
             candidate,
             workflow_json,

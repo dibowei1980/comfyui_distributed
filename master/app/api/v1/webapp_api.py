@@ -119,7 +119,6 @@ def create_webapp(
             created_by=payload.created_by or principal.user_id,
             owner_user_id=principal.user_id,
             owner_username=principal.username,
-            webapp_id=payload.webapp_id,
             run_mode=payload.run_mode,
             tags=payload.tags,
         )
