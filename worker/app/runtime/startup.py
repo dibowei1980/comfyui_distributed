@@ -5,6 +5,7 @@ import importlib
 import io
 import json
 import logging
+import re
 import shutil
 import socket
 import sqlite3
@@ -181,6 +182,36 @@ class _ComfyWebSocketClient:
                             if total > 0:
                                 self._task_status[prompt_id]["progress"] = finished / total
 
+            elif msg_type == "execution_error":
+                prompt_id = msg_data.get("prompt_id")
+                if prompt_id:
+                    error_entry = {
+                        "node_id": msg_data.get("node_id"),
+                        "node_type": msg_data.get("node_type"),
+                        "exception_message": msg_data.get("exception_message"),
+                        "exception_type": msg_data.get("exception_type"),
+                        "traceback": msg_data.get("traceback"),
+                    }
+                    with self._lock:
+                        entry = self._task_status.get(prompt_id, {})
+                        node_errors = entry.get("node_errors")
+                        if not isinstance(node_errors, dict):
+                            node_errors = {}
+                        node_key = str(error_entry.get("node_id") or "_errors")
+                        existing = node_errors.get(node_key)
+                        if isinstance(existing, list):
+                            existing.append(error_entry)
+                        elif existing:
+                            node_errors[node_key] = [existing, error_entry]
+                        else:
+                            node_errors[node_key] = [error_entry]
+                        entry["node_errors"] = node_errors
+                        self._task_status[prompt_id] = entry
+                    self._logger.warning(
+                        f"execution_error: prompt_id={prompt_id} node={error_entry['node_id']} "
+                        f"type={error_entry['node_type']} msg={error_entry['exception_message']}"
+                    )
+
         except Exception as e:
             self._logger.warning(f"WebSocket message parse error: {e}")
 
@@ -344,6 +375,7 @@ class _HttpResponse:
 class _ExecutionFailure(Exception):
     error_code: str
     error_message: str
+    node_errors: dict | None = None
 
     def __str__(self) -> str:
         return f"{self.error_code}:{self.error_message}"
@@ -394,10 +426,18 @@ class _WorkerRuntimeStateStore:
                     CREATE TABLE IF NOT EXISTS worker_webapp_binding (
                         webapp_id TEXT PRIMARY KEY,
                         runtime_webapp_id TEXT NOT NULL,
+                        workflow_hash TEXT NOT NULL DEFAULT '',
                         updated_at TEXT NOT NULL
                     )
                     """
                 )
+                # 兼容已有数据库：补充 workflow_hash 列
+                try:
+                    conn.execute(
+                        "ALTER TABLE worker_webapp_binding ADD COLUMN workflow_hash TEXT NOT NULL DEFAULT ''"
+                    )
+                except sqlite3.OperationalError:
+                    pass
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS worker_model_cache_index (
@@ -412,35 +452,36 @@ class _WorkerRuntimeStateStore:
                 )
                 conn.commit()
 
-    def load_webapp_bindings(self) -> dict[str, str]:
+    def load_webapp_bindings(self) -> dict[str, tuple[str, str]]:
         with self._lock:
             with self._connect() as conn:
                 rows = conn.execute(
                     """
-                    SELECT webapp_id, runtime_webapp_id
+                    SELECT webapp_id, runtime_webapp_id, workflow_hash
                     FROM worker_webapp_binding
                     """
                 ).fetchall()
-        result: dict[str, str] = {}
+        result: dict[str, tuple[str, str]] = {}
         for row in rows:
             webapp_id = str(row["webapp_id"] or "").strip()
             runtime_webapp_id = str(row["runtime_webapp_id"] or "").strip()
+            workflow_hash = str(row["workflow_hash"] or "").strip()
             if webapp_id and runtime_webapp_id:
-                result[webapp_id] = runtime_webapp_id
+                result[webapp_id] = (runtime_webapp_id, workflow_hash)
         return result
 
-    def upsert_webapp_binding(self, webapp_id: str, runtime_webapp_id: str) -> None:
+    def upsert_webapp_binding(self, webapp_id: str, runtime_webapp_id: str, workflow_hash: str) -> None:
         now_iso = isoformat_utc8(now_utc8())
         with self._lock:
             with self._connect() as conn:
                 conn.execute(
                     """
-                    INSERT INTO worker_webapp_binding(webapp_id, runtime_webapp_id, updated_at)
-                    VALUES (?, ?, ?)
+                    INSERT INTO worker_webapp_binding(webapp_id, runtime_webapp_id, workflow_hash, updated_at)
+                    VALUES (?, ?, ?, ?)
                     ON CONFLICT(webapp_id)
-                    DO UPDATE SET runtime_webapp_id=excluded.runtime_webapp_id, updated_at=excluded.updated_at
+                    DO UPDATE SET runtime_webapp_id=excluded.runtime_webapp_id, workflow_hash=excluded.workflow_hash, updated_at=excluded.updated_at
                     """,
-                    (webapp_id, runtime_webapp_id, now_iso),
+                    (webapp_id, runtime_webapp_id, workflow_hash, now_iso),
                 )
                 conn.commit()
 
@@ -502,13 +543,19 @@ class _WorkerRuntimeStateStore:
                 conn.commit()
 
 
+def _compute_workflow_hash(workflow_json: dict) -> str:
+    """计算 workflow_json 的稳定哈希，用于 webapp 绑定缓存失效判断。"""
+    payload = json.dumps(workflow_json, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 class _WebappBindingStore:
     def __init__(self, state_store: _WorkerRuntimeStateStore) -> None:
         self._lock = threading.Lock()
         self._state_store = state_store
-        self._items: dict[str, str] = self._state_store.load_webapp_bindings()
+        self._items: dict[str, tuple[str, str]] = self._state_store.load_webapp_bindings()
 
-    def get(self, webapp_id: str) -> str | None:
+    def get(self, webapp_id: str) -> tuple[str, str] | None:
         key = str(webapp_id).strip()
         if not key:
             return None
@@ -516,14 +563,14 @@ class _WebappBindingStore:
             value = self._items.get(key)
             return value if value else None
 
-    def bind(self, webapp_id: str, runtime_webapp_id: str) -> None:
+    def bind(self, webapp_id: str, runtime_webapp_id: str, workflow_hash: str) -> None:
         key = str(webapp_id).strip()
         value = str(runtime_webapp_id).strip()
         if not key or not value:
             return
         with self._lock:
-            self._items[key] = value
-        self._state_store.upsert_webapp_binding(key, value)
+            self._items[key] = (value, workflow_hash)
+        self._state_store.upsert_webapp_binding(key, value, workflow_hash)
 
 
 def _join_url(base: str, path: str) -> str:
@@ -612,6 +659,44 @@ def _response_error_message(resp: _HttpResponse) -> str:
     if not isinstance(resp.data, dict):
         return ""
     return str(resp.data.get("message") or "").strip()
+
+
+def _parse_validation_node_errors(text: str) -> dict | None:
+    errors: dict = {}
+    current_node_id: str | None = None
+    current_error: dict | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        match = re.match(r"\*\s+([^\s]+)\s+(\d+):", line)
+        if match:
+            node_type, node_id = match.groups()
+            current_node_id = node_id
+            current_error = {"node_id": node_id, "node_type": node_type, "errors": []}
+            errors.setdefault(node_id, []).append(current_error)
+            continue
+        if current_error is not None and line.startswith("-"):
+            current_error["errors"].append(line.lstrip("- ").strip())
+    return errors if errors else None
+
+
+def _response_node_errors(resp: _HttpResponse) -> dict | None:
+    if not isinstance(resp.data, dict):
+        return _parse_validation_node_errors(resp.raw.decode("utf-8", errors="ignore")) if resp.raw else None
+    candidates = [resp.data.get("node_errors"), resp.data.get("nodeErrors")]
+    data = resp.data.get("data")
+    if isinstance(data, dict):
+        candidates.extend([data.get("node_errors"), data.get("nodeErrors")])
+    for item in candidates:
+        if isinstance(item, dict):
+            return item
+        if isinstance(item, list):
+            errors = [x for x in item if isinstance(x, dict)]
+            return {"_errors": errors} if errors else None
+    text = "\n".join(str(resp.data.get(key) or "") for key in ("message", "error", "failedReason"))
+    parsed = _parse_validation_node_errors(text)
+    if parsed:
+        return parsed
+    return _parse_validation_node_errors(resp.raw.decode("utf-8", errors="ignore")) if resp.raw else None
 
 
 def _raise_master_client_error(action: str, resp: _HttpResponse) -> None:
@@ -1830,9 +1915,11 @@ class _ComfyWebAppClient:
         }
         resp = _http_request_json(method="POST", url=url, payload=payload, headers=None, timeout_sec=self.timeout_sec)
         if resp.status >= 400:
+            detail = f"status={resp.status}:{resp.raw[:2000]!r}"
+            node_errors = _response_node_errors(resp)
             if resp.status in {408, 504}:
-                raise _ExecutionFailure("WEBAPP_RUN_TIMEOUT", f"status={resp.status}:{resp.raw[:200]!r}")
-            raise _ExecutionFailure("WEBAPP_RUN_FAILED", f"status={resp.status}:{resp.raw[:200]!r}")
+                raise _ExecutionFailure("WEBAPP_RUN_TIMEOUT", detail, node_errors=node_errors)
+            raise _ExecutionFailure("WEBAPP_RUN_FAILED", detail, node_errors=node_errors)
         data = (resp.data or {}).get("data") if isinstance(resp.data, dict) else None
         if not isinstance(data, dict):
             code = str((resp.data or {}).get("code") or "").strip() if isinstance(resp.data, dict) else ""
@@ -1995,6 +2082,7 @@ class _TaskRuntime:
     task_input_files: list[dict] = field(default_factory=list)
     remote_task_id: str | None = None
     target_webapp_id: str = ""
+    workflow_hash: str = ""
     mode: str = "path_mount"
 
 
@@ -2117,6 +2205,8 @@ def _submit_webapp_task(
     cfg: _TaskConfig, rt: _TaskRuntime, node_info_list: list[dict], temp_files: list[str]
 ) -> str:
     skip_file_content_restore = rt.mode == "path_mount"
+    run_errors: list[str] = []
+    run_node_errors: dict = {}
     for attempt in range(cfg.run_retry_times + 1):
         try:
             return cfg.comfy.run_webapp(
@@ -2129,10 +2219,27 @@ def _submit_webapp_task(
             )
         except _ExecutionFailure as exc:
             if cfg.webapp_id and exc.error_code == "WEBAPP_RUN_FAILED":
+                run_errors.append(f"attempt {attempt + 1}: {exc.error_message}")
+                if exc.node_errors:
+                    run_node_errors.update(exc.node_errors)
+                logger.warning(
+                    "webapp_run_failed_retry",
+                    extra={
+                        "event": "webapp_run_failed_retry",
+                        "task_id": cfg.task_id,
+                        "worker_id": cfg.worker_id,
+                        "webapp_id": cfg.webapp_id,
+                        "target_webapp_id": rt.target_webapp_id,
+                        "attempt": attempt,
+                        "max_attempts": cfg.run_retry_times + 1,
+                        "error_code": exc.error_code,
+                        "error_message": exc.error_message,
+                    },
+                )
                 rt.target_webapp_id = cfg.comfy.create_webapp(
                     name=f"webapp-{cfg.webapp_id}", workflow=cfg.workflow_json
                 )
-                cfg.webapp_bindings.bind(cfg.webapp_id, rt.target_webapp_id)
+                cfg.webapp_bindings.bind(cfg.webapp_id, rt.target_webapp_id, rt.workflow_hash)
                 continue
             raise
         except Exception as exc:
@@ -2141,7 +2248,22 @@ def _submit_webapp_task(
             if attempt >= cfg.run_retry_times:
                 raise _ExecutionFailure("WEBAPP_RUN_TIMEOUT", str(exc)) from exc
             time.sleep(min(2**attempt, 8))
-    raise _ExecutionFailure("WEBAPP_RUN_INVALID_RESPONSE", "missing_remote_task_id")
+    max_attempts = cfg.run_retry_times + 1
+    detail = "; ".join(run_errors) if run_errors else "no remote task id returned"
+    error_message = f"webapp run failed after {max_attempts} attempts: {detail}"
+    logger.error(
+        "webapp_run_exhausted",
+        extra={
+            "event": "webapp_run_exhausted",
+            "task_id": cfg.task_id,
+            "worker_id": cfg.worker_id,
+            "webapp_id": cfg.webapp_id,
+            "target_webapp_id": rt.target_webapp_id,
+            "max_attempts": max_attempts,
+            "error_message": error_message,
+        },
+    )
+    raise _ExecutionFailure("WEBAPP_RUN_FAILED", error_message, node_errors=run_node_errors or None)
 
 
 def _download_outputs(cfg: _TaskConfig, remote_task_id: str, output_files: list[dict]) -> list[dict]:
@@ -2205,6 +2327,7 @@ def _finalize_task(
     outputs: list[dict] | None = None,
     error_code: str | None = None,
     error_message: str | None = None,
+    node_errors: dict | None = None,
 ) -> None:
     cfg.master.report(
         worker_id=cfg.worker_id,
@@ -2214,6 +2337,7 @@ def _finalize_task(
         outputs=outputs,
         error_code=error_code,
         error_message=error_message,
+        node_errors=node_errors,
     )
     if rt.remote_task_id:
         should_delete = status != "completed" or (outputs and len(outputs) > 0)
@@ -2232,6 +2356,20 @@ def _finalize_task(
                     "worker_id": cfg.worker_id,
                 },
             )
+
+
+def _collect_node_errors(*sources: dict | None) -> dict | None:
+    """从多个来源（ws_status、remote task 等）收集节点错误信息。"""
+    errors: dict = {}
+    for source in sources:
+        if not source:
+            continue
+        ne = source.get("node_errors")
+        if isinstance(ne, dict):
+            errors.update(ne)
+        elif isinstance(ne, list):
+            errors.setdefault("_errors", []).extend(x for x in ne if isinstance(x, dict))
+    return errors if errors else None
 
 
 def _poll_task_status(cfg: _TaskConfig, rt: _TaskRuntime) -> None:
@@ -2281,11 +2419,11 @@ def _poll_task_status(cfg: _TaskConfig, rt: _TaskRuntime) -> None:
                                 "via": "websocket",
                             },
                         )
-                        _finalize_task(cfg, rt, "completed", progress=100, outputs=outputs)
+                        _finalize_task(cfg, rt, "completed", progress=100, outputs=outputs, node_errors=_collect_node_errors(ws_status))
                         return
                     if ws_status and ws_status.get("status") == "failed":
                         error_msg = ws_status.get("error") or ws_status.get("errorMessage") or "webapp_task_done reported failure"
-                        _finalize_task(cfg, rt, "failed", error_code="WEBAPP_TASK_FAILED", error_message=str(error_msg))
+                        _finalize_task(cfg, rt, "failed", error_code="WEBAPP_TASK_FAILED", error_message=str(error_msg), node_errors=_collect_node_errors(ws_status))
                         return
                     ws_event.clear()
                     continue
@@ -2328,7 +2466,7 @@ def _poll_task_status(cfg: _TaskConfig, rt: _TaskRuntime) -> None:
                         "via": "polling",
                     },
                 )
-                _finalize_task(cfg, rt, "completed", progress=100, outputs=outputs)
+                _finalize_task(cfg, rt, "completed", progress=100, outputs=outputs, node_errors=_collect_node_errors(remote, cfg.ws_client.get_task_status(rt.remote_task_id) if cfg.ws_client and rt.remote_task_id else None))
                 return
 
             if remote_status in {"cancelled", "cancelling"}:
@@ -2348,7 +2486,7 @@ def _poll_task_status(cfg: _TaskConfig, rt: _TaskRuntime) -> None:
                     "task_failed_remote",
                     extra={"event": "task_failed_remote", "task_id": cfg.task_id, "worker_id": cfg.worker_id},
                 )
-                _finalize_task(cfg, rt, "failed", error_code="COMFY_EXEC_FAILED", error_message=str(error_message))
+                _finalize_task(cfg, rt, "failed", error_code="COMFY_EXEC_FAILED", error_message=str(error_message), node_errors=_collect_node_errors(remote, cfg.ws_client.get_task_status(rt.remote_task_id) if cfg.ws_client and rt.remote_task_id else None))
                 return
 
             raise RuntimeError(f"unknown_remote_status:{remote_status}")
@@ -2397,11 +2535,25 @@ def _build_task_config(
 
 
 def _prepare_webapp(cfg: _TaskConfig, rt: _TaskRuntime, workflow_json: dict) -> None:
-    rt.target_webapp_id = cfg.webapp_bindings.get(cfg.webapp_id) or str(cfg.webapp_id) if cfg.webapp_id else ""
-    if not rt.target_webapp_id:
-        rt.target_webapp_id = cfg.comfy.create_webapp(name=f"task-{cfg.task_id}", workflow=workflow_json)
-        if cfg.webapp_id:
-            cfg.webapp_bindings.bind(cfg.webapp_id, rt.target_webapp_id)
+    rt.workflow_hash = _compute_workflow_hash(workflow_json)
+    if cfg.webapp_id:
+        cached = cfg.webapp_bindings.get(cfg.webapp_id)
+        if cached and cached[1] == rt.workflow_hash:
+            rt.target_webapp_id = cached[0]
+            return
+        if cached:
+            logger.info(
+                "webapp_binding_stale",
+                extra={
+                    "event": "webapp_binding_stale",
+                    "task_id": cfg.task_id,
+                    "webapp_id": cfg.webapp_id,
+                    "old_target_webapp_id": cached[0],
+                },
+            )
+    rt.target_webapp_id = cfg.comfy.create_webapp(name=f"task-{cfg.task_id}", workflow=workflow_json)
+    if cfg.webapp_id:
+        cfg.webapp_bindings.bind(cfg.webapp_id, rt.target_webapp_id, rt.workflow_hash)
 
 
 def _execute_one_task(
@@ -2532,7 +2684,7 @@ def _execute_one_task(
                 "error_code": exc.error_code,
             },
         )
-        _finalize_task(cfg, rt, "failed", error_code=exc.error_code, error_message=exc.error_message)
+        _finalize_task(cfg, rt, "failed", error_code=exc.error_code, error_message=exc.error_message, node_errors=exc.node_errors)
     except Exception as exc:
         logger.error(
             "task_failed_exception",

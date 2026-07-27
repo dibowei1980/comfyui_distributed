@@ -128,9 +128,9 @@ class StageDWorkerRuntimeTests(unittest.TestCase):
 
     def test_webapp_binding_is_persisted(self) -> None:
         store1 = _WebappBindingStore(self._state_store)
-        store1.bind("wa-1", "runtime-1001")
+        store1.bind("wa-1", "runtime-1001", "hash-abc")
         store2 = _WebappBindingStore(self._state_store)
-        self.assertEqual(store2.get("wa-1"), "runtime-1001")
+        self.assertEqual(store2.get("wa-1"), ("runtime-1001", "hash-abc"))
 
     def test_cache_index_restore_and_cold_cleanup(self) -> None:
         runtime1 = _ModelCacheRuntime(self._state_store)
